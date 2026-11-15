@@ -5,6 +5,12 @@ import { money, dateTime, notify, notifyError, ask, Modal, Empty, useLoad } from
 
 const CUR = 'LEK'
 
+// Ora lokale e kompjuterit (p.sh. 15:01)
+const localTime = () => {
+  const d = new Date()
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
 function Clock() {
   const [now, setNow] = useState(new Date())
   useEffect(() => {
@@ -42,18 +48,17 @@ export default function Agent({ user, onLogout }) {
         <div className="ag-logo">SIS</div>
         <div className="ag-pill">📍 {user.store_name}</div>
         <div className="ag-pill">👤 {user.full_name || user.username}</div>
+        <nav className="ag-tabs">
+          {tabs.map(([k, icon, label]) => (
+            <button key={k} className={tab === k ? 'active' : ''} onClick={() => { setTab(k); ov.reload() }}>
+              <span>{icon}</span> {label}
+            </button>
+          ))}
+        </nav>
         <div className="grow" />
         <Clock />
         <button className="btn ghost light" onClick={onLogout}>Dil</button>
       </header>
-
-      <nav className="ag-tabs">
-        {tabs.map(([k, icon, label]) => (
-          <button key={k} className={tab === k ? 'active' : ''} onClick={() => { setTab(k); ov.reload() }}>
-            <span>{icon}</span> {label}
-          </button>
-        ))}
-      </nav>
 
       <main className="ag-main">
         {tab === 'sale' && <Sale onSold={ov.reload} />}
@@ -108,6 +113,7 @@ function Sale({ onSold }) {
         p_currency: CUR,
         p_method: 'cash',
         p_paid: receivedNum,
+        p_local_time: localTime(),
       })
       setDone(inv)
       setCart([])
@@ -228,6 +234,7 @@ function SaleDone({ inv, onClose }) {
         <p className="muted">Fatura {inv.number}</p>
         <div className="done-total">{money(inv.total, inv.currency)}</div>
         <p>Kusuri: <b>{money(inv.change_amount, inv.currency)}</b></p>
+        <p className="local-time">🕒 Ora lokale e kompjuterit: <b>{inv.local_time || localTime()}</b></p>
         <button className="btn pay big" onClick={onClose}>Shitje e re</button>
       </div>
     </div>
@@ -259,7 +266,7 @@ function ShiftInvoices({ invoices, count, items, total }) {
               <span className="inv-icon">🧾</span>
               <span className="grow left">
                 <b>{i.number}</b>
-                <span className="muted small"> · {dateTime(i.created_at).slice(11)}</span>
+                <span className="muted small"> · 🕒 Ora lokale e kompjuterit: {i.local_time || dateTime(i.created_at).slice(11)}</span>
               </span>
               {i.status === 'anuluar' && <span className="badge anuluar">Anuluar</span>}
               <b className="inv-amount">{money(i.total, i.currency)}</b>
@@ -269,7 +276,7 @@ function ShiftInvoices({ invoices, count, items, total }) {
       )}
       {open && (
         <Modal title={`Fatura ${open.number}`} onClose={() => setOpen(null)}>
-          <p className="muted">{dateTime(open.created_at)}</p>
+          <p className="muted">{dateTime(open.created_at).slice(0, 10)} · 🕒 Ora lokale e kompjuterit: {open.local_time || dateTime(open.created_at).slice(11)}</p>
           {open.status === 'anuluar' && <div className="alert">ANULUAR: {open.cancel_reason}</div>}
           <table className="table compact">
             <thead><tr><th>Produkti</th><th className="num">Sasia</th><th className="num">Çmimi</th><th className="num">Vlera</th></tr></thead>

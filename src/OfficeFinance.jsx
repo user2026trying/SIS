@@ -1,295 +1,193 @@
-// Zyra – faqja e një agjenti dhe Ekonomia mujore (gjithmonë një agjent i vetëm në faqe).
+// Zyra – Ekonomia: një dyqan (agjent) në faqe. Çdo ditë ka një ID me 1–3 turne brenda saj.
+// E ndërtuar për telefon: kuti të mëdha, pa tabela të gjera.
 import { useState } from 'react'
 import { rpc } from './supabase.js'
-import { money, dateTime, dateOnly, today, monthName, LABELS, notify, notifyError, ask, Modal, Field, Empty, useLoad } from './ui.jsx'
-import { economyPdf, invoicePdf, savePdf, printPdf } from './pdf.js'
+import { money, dateTime, dateOnly, notify, notifyError, askPin, Modal, Field, Empty, useLoad } from './ui.jsx'
+import { economyPdf, invoicePdf, savePdf } from './pdf.js'
 
-// ---------------- Pamja e faturës (me PDF) ----------------
-function InvoiceView({ invoice: inv, onClose, children }) {
-  return (
-    <Modal title={`Fatura ${inv.number}`} onClose={onClose}>
-      <div className="invoice-meta">
-        <div><span>Data</span><b>{dateTime(inv.created_at)}</b></div>
-        <div><span>Dyqani</span><b>{inv.store_name}</b></div>
-        <div><span>Agjenti</span><b>{inv.agent_name}</b></div>
-        <div><span>Pagesa</span><b>{LABELS[inv.method]} · {inv.currency}</b></div>
-      </div>
-      {inv.status === 'anuluar' && <div className="alert">ANULUAR: {inv.cancel_reason} ({dateTime(inv.cancelled_at)})</div>}
-      <table className="table compact">
-        <thead><tr><th>Produkti</th><th className="num">Sasia</th><th className="num">Çmimi</th><th className="num">Vlera</th></tr></thead>
-        <tbody>
-          {inv.items.map((it) => (
-            <tr key={it.id}><td>{it.name}</td><td className="num">{Number(it.qty)}</td><td className="num">{money(it.price)}</td><td className="num">{money(it.line_total)}</td></tr>
-          ))}
-        </tbody>
-      </table>
-      <div className="cart-sum"><span>TOTALI</span><b>{money(inv.total, inv.currency)}</b></div>
-      {inv.method === 'cash' && <p className="muted right">Paguar: {money(inv.paid, inv.currency)} · Kusuri: {money(inv.change_amount, inv.currency)}</p>}
-      <div className="row end wrap">
-        {children}
-        <button className="btn ghost" onClick={() => printPdf(invoicePdf(inv))}>Printo</button>
-        <button className="btn primary" onClick={() => savePdf(invoicePdf(inv), `Fatura-${inv.number}.pdf`)}>Shkarko PDF</button>
-      </div>
-    </Modal>
-  )
-}
-
-// Zgjedhja e muajit me shigjeta (nuk kalon përtej muajit aktual)
-const thisMonth = () => today().slice(0, 7)
-function shiftMonth(ym, delta) {
-  const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + delta, 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-}
-function MonthNav({ month, setMonth }) {
-  return (
-    <div className="month-nav">
-      <button className="btn ghost" onClick={() => setMonth(shiftMonth(month, -1))}>‹</button>
-      <b>{monthName(month)}</b>
-      <button className="btn ghost" disabled={month >= thisMonth()} onClick={() => setMonth(shiftMonth(month, 1))}>›</button>
-    </div>
-  )
-}
-
-// ---------------- FAQJA E NJË AGJENTI ----------------
-// Çdo ditë është një rresht i vetëm, edhe kur ka disa turne (p.sh. Kristina + Fabina).
-export function AgentView({ agentId, onBack }) {
-  const [month, setMonth] = useState(thisMonth())
-  const { data: st, loading, reload } = useLoad(() => rpc('sis_agent_month', { p_agent_id: agentId, p_month: month }), [agentId, month])
-  const [day, setDay] = useState(null)
-  if (loading && !st) return <div className="spinner" />
-  if (!st || st.agent.id !== agentId) return <button className="btn ghost" onClick={onBack}>← Agjentët</button>
-  const a = st.agent
-  return (
-    <>
-      <div className="row between wrap">
-        <div className="row">
-          <button className="btn ghost" onClick={onBack}>← Agjentët</button>
-          <h1 className="no-margin">{a.full_name || a.username}</h1>
-          <span className="muted">📍 {a.store_name}</span>
-        </div>
-        <MonthNav month={month} setMonth={(m) => { setMonth(m); setDay(null) }} />
-      </div>
-
-      <div className="stats">
-        <div className="stat hero"><span>Pazari i muajit</span><b>{money(st.pazari, 'LEK')}</b></div>
-        <div className="stat"><span>Fatura</span><b>{st.fatura}</b></div>
-        <div className="stat"><span>Produkte të shitura</span><b>{Number(st.artikuj)}</b></div>
-      </div>
-
-      <div className="card">
-        <h2>Ditët – {monthName(month)}</h2>
-        {!st.days.length ? <Empty>Nuk ka shitje në këtë muaj.</Empty> : (
-          <table className="table">
-            <thead><tr><th>Data</th><th>Turnet</th><th className="num">Fatura</th><th className="num">Produkte</th><th className="num">Pazari</th><th></th></tr></thead>
-            <tbody>
-              {st.days.map((d) => (
-                <tr key={d.day} className={day === d.day ? 'selected' : ''}>
-                  <td className="bold">{dateOnly(d.day)}</td>
-                  <td className="muted">{d.names || 'turn i hapur'}</td>
-                  <td className="num">{d.fatura}</td>
-                  <td className="num">{Number(d.artikuj)}</td>
-                  <td className="num bold">{money(d.pazari, 'LEK')}</td>
-                  <td className="right"><button className="btn small ghost" onClick={() => setDay(day === d.day ? null : d.day)}>{day === d.day ? 'Mbyll' : 'Faturat'}</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {day && <DayInvoices agentId={agentId} day={day} onChanged={reload} />}
-    </>
-  )
-}
-
-// Faturat e një dite të agjentit (shiko, anulo, arkivo, fshi)
-function DayInvoices({ agentId, day, onChanged }) {
-  const { data, loading, reload } = useLoad(() => rpc('sis_invoices', {
-    p_from: day, p_to: day, p_store_id: null, p_agent_id: agentId, p_status: null, p_archived: false,
-  }), [agentId, day])
-  const [open, setOpen] = useState(null)
-  const refresh = () => { reload(); onChanged() }
-
-  const show = async (id) => {
-    try { setOpen(await rpc('sis_get_invoice', { p_id: id })) } catch (e) { notifyError(e) }
-  }
-  const cancel = async () => {
-    const reason = await ask({
-      title: `Anulo faturën ${open.number}?`,
-      message: `Fatura shënohet "Anuluar" dhe pazari ulet me ${money(open.total, open.currency)}.`,
-      input: 'Arsyeja e anulimit', confirm: 'Po, anuloje', danger: true,
-    })
-    if (!reason) return
-    try {
-      setOpen(await rpc('sis_cancel_invoice', { p_id: open.id, p_reason: reason }))
-      notify('Fatura u anulua.')
-      refresh()
-    } catch (e) { notifyError(e) }
-  }
-  const remove = async () => {
-    if (!(await ask({
-      title: `Fshi faturën ${open.number}?`,
-      message: `Fatura (${money(open.total, open.currency)}) hiqet nga pazari.\nMund ta zhbëni nga "Historiku i veprimeve".`,
-      confirm: 'Po, fshije', danger: true,
-    }))) return
-    try {
-      await rpc('sis_delete', { p_type: 'invoice', p_id: open.id })
-      notify('Fatura u fshi.')
-      setOpen(null)
-      refresh()
-    } catch (e) { notifyError(e) }
-  }
-
-  return (
-    <div className="card">
-      <h2>Faturat e datës {dateOnly(day)}</h2>
-      {loading && !data ? <div className="spinner" /> : !data?.length ? <Empty>Nuk ka fatura.</Empty> : (
-        <table className="table">
-          <thead><tr><th>Nr.</th><th>Ora</th><th className="num">Totali</th><th>Statusi</th><th></th></tr></thead>
-          <tbody>
-            {data.map((i) => (
-              <tr key={i.id} className={i.status === 'anuluar' ? 'cancelled' : ''}>
-                <td>{i.number}</td><td>{dateTime(i.created_at).slice(11)}</td>
-                <td className="num">{money(i.total, i.currency)}</td>
-                <td><span className={`badge ${i.status}`}>{LABELS[i.status]}</span></td>
-                <td className="right"><button className="btn small ghost" onClick={() => show(i.id)}>Shiko</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {open && (
-        <InvoiceView invoice={open} onClose={() => setOpen(null)}>
-          {open.status === 'paguar' && <button className="btn danger" onClick={cancel}>Anulo</button>}
-          <button className="btn danger-ghost" onClick={remove}>Fshi</button>
-        </InvoiceView>
-      )}
-    </div>
-  )
-}
-
-// ---------------- EKONOMIA MUJORE ----------------
-// Zgjidhet NJË agjent; shfaqen vetëm të dhënat e tij për periudhën që Zyra ka ruajtur për të.
-export function Economy({ base }) {
+export function Economy({ base, agentId: chosen, setAgentId }) {
   const agents = base.agents.filter((a) => !a.archived)
-  const [agent, setAgent] = useState(null)
-  const agentId = agent ?? agents[0]?.id ?? null
+  const agentId = chosen ?? agents[0]?.id ?? null
   const { data: loaded, reload } = useLoad(
     () => (agentId ? rpc('sis_economy', { p_agent_id: agentId }) : Promise.resolve(null)),
     [agentId],
   )
-  // kurrë mos shfaq të dhënat e agjentit të mëparshëm ndërsa ngarkohet tjetri
+  // kurrë mos shfaq të dhënat e dyqanit tjetër ndërsa ngarkohet ky
   const ec = loaded && loaded.agent.id === agentId ? loaded : null
-  const [form, setForm] = useState(null) // 'hyrje' | 'dalje'
-  const [dates, setDates] = useState(null) // datat që po ndryshohen, para ruajtjes
-  const from = dates?.from ?? ec?.from ?? ''
-  const to = dates?.to ?? ec?.to ?? ''
+  const [pay, setPay] = useState(null) // { dayId } kur është hapur dritarja e pagesës
+  const [invDay, setInvDay] = useState(null) // ID-ja, faturat e së cilës po shihen
 
-  const savePeriod = async () => {
-    try {
-      await rpc('sis_economy_period', { p_agent_id: agentId, p_from: from, p_to: to })
-      notify('Periudha u ruajt për këtë agjent.')
-      setDates(null)
-      reload()
-    } catch (e) { notifyError(e) }
-  }
-  const reset = async () => {
-    const pin = await ask({
-      title: `Reseto pazarin e ${name}?`,
-      message: 'Bilanci, pazari dhe statistikat e këtij agjenti dalin 0,00 dhe numërimi fillon nga ky moment.\nFaturat nuk fshihen. Mund ta zhbëni nga "Historiku i veprimeve".',
-      input: 'Kodi i resetimit', password: true, confirm: 'Reseto pazarin', danger: true,
-    })
+  // Fshirje me kodin e fshirjes; gjithmonë mund të zhbëhet me butonin "Zhbëj"
+  const del = async (type, id, title, message, done) => {
+    const pin = await askPin(title, `${message}\nMund ta ktheni me butonin "Zhbëj".`)
     if (!pin) return
     try {
-      await rpc('sis_reset_pazari', { p_agent_id: agentId, p_pin: pin })
-      notify('Pazari u resetua. Bilanci është 0,00.')
+      await rpc('sis_delete', { p_type: type, p_id: id, p_pin: pin })
+      notify(done)
       reload()
-    } catch (e) { notifyError(e) }
-  }
-  const del = async (p) => {
-    if (!(await ask({ title: 'Fshi pagesën?', message: `${money(p.amount, 'LEK')} – ${p.note}\nMund ta zhbëni nga "Historiku i veprimeve".`, confirm: 'Po, fshije', danger: true }))) return
-    try {
-      await rpc('sis_delete', { p_type: 'payment', p_id: p.id })
-      notify('Pagesa u fshi.')
-      reload()
-    } catch (e) { notifyError(e) }
+    } catch (e) {
+      notifyError(e)
+    }
   }
 
-  if (!agents.length) return (<><h1>Ekonomia mujore</h1><div className="card"><Empty>Shtoni fillimisht një agjent.</Empty></div></>)
-  const name = ec ? ec.agent.full_name || ec.agent.username : ''
+  if (!agents.length) return (<><h1>Ekonomia mujore</h1><div className="card"><Empty>Shtoni fillimisht një agjent te "Agjentët".</Empty></div></>)
+  const name = ec ? ec.agent.store_name || ec.agent.full_name : ''
   return (
     <>
       <h1>Ekonomia mujore</h1>
-      <p className="muted">Zgjidhni agjentin. Çdo agjent ka ekonominë dhe periudhën e vet, të ndarë nga të tjerët.</p>
       <div className="agent-tabs">
         {agents.map((a) => (
-          <button key={a.id} className={agentId === a.id ? 'active' : ''} onClick={() => { setAgent(a.id); setForm(null); setDates(null) }}>
-            {a.full_name || a.username}
+          <button key={a.id} className={agentId === a.id ? 'active' : ''} onClick={() => setAgentId(a.id)}>
+            📍 {a.full_name || a.username}
           </button>
         ))}
       </div>
 
       {!ec ? <div className="spinner" /> : (
         <>
-          <div className="card filters">
-            <Field label={`Periudha e ${name} – nga data`}><input type="date" value={from} onChange={(e) => setDates({ from: e.target.value, to })} /></Field>
-            <Field label="Deri më (përfshirë)"><input type="date" value={to} onChange={(e) => setDates({ from, to: e.target.value })} /></Field>
-            <button className="btn primary" disabled={!dates} onClick={savePeriod}>Ruaj periudhën</button>
-            {!ec.saved && !dates && <span className="muted small">Pa periudhë të ruajtur: shfaqet muaji aktual.</span>}
-            <span className="grow" />
-            <button className="btn danger-ghost" onClick={reset}>Reseto pazarin</button>
-          </div>
-          {ec.reset_at && <p className="muted small">Pazari u resetua më {dateTime(ec.reset_at)}. Shifrat numërohen nga ai moment.</p>}
-
-          <div className="stats">
-            <div className="stat"><span>Pazari</span><b>{money(ec.pazari)}</b></div>
-            <div className="stat"><span>Pagesa +</span><b className="green">+{money(ec.hyrje)}</b></div>
-            <div className="stat"><span>Pagesa −</span><b className="red">−{money(ec.dalje)}</b></div>
-            <div className="stat hero"><span>Bilanci</span><b>{money(ec.bilanci, 'LEK')}</b></div>
-          </div>
-          <div className="stats">
-            <div className="stat"><span>Fatura të gjeneruara</span><b>{ec.fatura}</b></div>
-            <div className="stat"><span>Produkte të shitura</span><b>{Number(ec.artikuj)}</b></div>
-            <div className="stat"><span>Mesatarja ditore</span><b>{money(ec.mes_ditore)}</b></div>
-            <div className="stat"><span>Mesatarja e çmimit</span><b>{money(ec.mes_cmimi)}</b></div>
-          </div>
-
-          <div className="card">
-            <div className="row between wrap">
-              <h2 className="no-margin">Pagesat – {name}</h2>
-              <div className="row">
-                <button className="btn success" onClick={() => setForm('hyrje')}>+ Pagesë +</button>
-                <button className="btn danger" onClick={() => setForm('dalje')}>− Pagesë −</button>
-                <button className="btn ghost" onClick={() => savePdf(economyPdf(ec), `Ekonomia-${ec.agent.username}-${ec.from}_${ec.to}.pdf`)}>PDF</button>
-              </div>
+          {ec.open && (
+            <div className="open-shift">
+              <b>🟢 Turn i hapur tani</b>
+              <span>{ec.open.fatura} fatura · {Number(ec.open.artikuj)} produkte · <b>{money(ec.open.pazari, 'LEK')}</b></span>
+              <small>Merr ID kur të mbyllet turni.</small>
             </div>
-            {!ec.payments.length ? <Empty>Nuk ka pagesa në këtë periudhë. Shtoni p.sh. qeranë ose pagat.</Empty> : (
-              <table className="table">
-                <thead><tr><th>Data</th><th>Përshkrimi</th><th className="num">Shuma</th><th></th></tr></thead>
-                <tbody>
-                  {ec.payments.map((p) => (
-                    <tr key={p.id}>
-                      <td>{dateOnly(p.created_at)}</td><td>{p.note}</td>
-                      <td className={`num bold ${p.amount < 0 ? 'red' : 'green'}`}>{p.amount > 0 ? '+' : '−'}{money(Math.abs(p.amount), 'LEK')}</td>
-                      <td className="right"><button className="btn small danger-ghost" onClick={() => del(p)}>Fshi</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+          )}
+
+          {ec.days.length > 0 && <Calc agentId={agentId} days={ec.days} />}
+
+          {!ec.days.length ? (
+            <div className="card"><Empty>Ende nuk ka asnjë ID. ID-ja e parë krijohet kur mbyllet turni i parë.</Empty></div>
+          ) : ec.days.map((d) => {
+            const paz = d.turns.reduce((s, t) => s + Number(t.pazari), 0)
+            const fat = d.turns.reduce((s, t) => s + Number(t.fatura), 0)
+            const art = d.turns.reduce((s, t) => s + Number(t.artikuj), 0)
+            const pg = d.payments.reduce((s, p) => s + Number(p.amount), 0)
+            return (
+              <div key={d.id} className="id-box">
+                <div className="id-head">
+                  <div>
+                    <span className="id-code">ID {d.code}</span>
+                    <span className="id-date">{dateOnly(d.day)}</span>
+                  </div>
+                  <b className="id-total">{money(paz, 'LEK')}</b>
+                </div>
+
+                {d.turns.map((t) => (
+                  <div key={t.shift_id} className="turn-row">
+                    <div className="grow">
+                      <b>Turni {t.turn_no}</b> <span className="muted">· {t.name || '—'}</span>
+                      <div className="turn-stats">
+                        <span>🧾 {t.fatura} fatura</span>
+                        <span>👕 {Number(t.artikuj)} produkte</span>
+                      </div>
+                    </div>
+                    <b className="turn-total">{money(t.pazari)}</b>
+                    <button className="icon-btn del" title="Fshi turnin"
+                      onClick={() => del('shift', t.shift_id, `Fshi Turnin ${t.turn_no} të ID ${d.code}?`, `Fshihen ${t.fatura} fatura me pazar ${money(t.pazari, 'LEK')}.`, 'Turni u fshi.')}>🗑</button>
+                  </div>
+                ))}
+
+                <div className="id-sum">
+                  <span>{d.turns.length} turne · {fat} fatura · {art} produkte</span>
+                </div>
+
+                {d.payments.map((p) => (
+                  <div key={p.id} className="pay-row">
+                    <span className="grow">{p.note}</span>
+                    <b className={p.amount < 0 ? 'red' : 'green'}>{p.amount > 0 ? '+' : '−'}{money(Math.abs(p.amount))}</b>
+                    <button className="icon-btn del" title="Fshi pagesën"
+                      onClick={() => del('payment', p.id, 'Fshi pagesën?', `${p.note}: ${money(p.amount, 'LEK')}`, 'Pagesa u fshi.')}>🗑</button>
+                  </div>
+                ))}
+                {d.payments.length > 0 && (
+                  <div className="id-after"><span>Pas pagesave</span><b>{money(paz + pg, 'LEK')}</b></div>
+                )}
+
+                <div className="id-actions">
+                  <button className="btn primary" onClick={() => setPay({ dayId: d.id })}>± Pagesë</button>
+                  <button className="btn ghost" onClick={() => setInvDay(d)}>Faturat</button>
+                  <button className="btn danger-ghost" onClick={() => del('day', d.id, `Fshi ID ${d.code}?`, `Fshihen të gjitha turnet, faturat dhe pagesat e kësaj ID-je (${money(paz, 'LEK')}).`, 'ID-ja u fshi.')}>Fshi ID</button>
+                </div>
+              </div>
+            )
+          })}
+
+          <div className="card danger-zone">
+            <b>Fshi të gjitha – {name}</b>
+            <p className="muted small">Fshin të gjitha ID-të, turnet, faturat dhe pagesat e këtij dyqani. Dyqani tjetër nuk preket.</p>
+            <button className="btn danger" onClick={() => del('all', agentId, `FSHI TË GJITHA – ${name}?`, 'Fshihen të gjitha ID-të, turnet, faturat dhe pagesat e këtij dyqani.', 'Të gjitha të dhënat e dyqanit u fshinë.')}>FSHI TË GJITHA</button>
           </div>
-          {form && <PaymentModal kind={form} agentId={agentId} agentName={name} onClose={() => setForm(null)} onSaved={() => { setForm(null); reload() }} />}
+
+          {pay && <PaymentModal agentId={agentId} storeName={name} days={ec.days} dayId={pay.dayId} onClose={() => setPay(null)} onSaved={() => { setPay(null); reload() }} />}
+          {invDay && <DayInvoices day={invDay} onClose={() => setInvDay(null)} onChanged={reload} />}
         </>
       )}
     </>
   )
 }
 
-function PaymentModal({ kind, agentId, agentName, onClose, onSaved }) {
+// ---------------- LLOGARIT ID E SELEKTUARA ----------------
+function Calc({ agentId, days }) {
+  const sorted = [...days].sort((a, b) => a.seq - b.seq)
+  const [from, setFrom] = useState(null)
+  const [to, setTo] = useState(null)
+  const [res, setRes] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const fromSeq = from ?? sorted[0].seq
+  const toSeq = to ?? sorted[sorted.length - 1].seq
+
+  const run = async () => {
+    setBusy(true)
+    try {
+      const c = await rpc('sis_economy_calc', { p_agent_id: agentId, p_from_seq: Number(fromSeq), p_to_seq: Number(toSeq) })
+      setRes(c)
+      savePdf(economyPdf(c), `Ekonomia-${c.from.code}_${c.to.code}.pdf`)
+      notify('Llogaritja u krye. PDF u shkarkua.')
+    } catch (e) {
+      notifyError(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const opt = (d) => <option key={d.id} value={d.seq}>ID {d.code} · {dateOnly(d.day)}</option>
+
+  return (
+    <div className="card calc">
+      <h2>Llogarit sipas ID-ve</h2>
+      <div className="calc-row">
+        <Field label="Nga ID"><select value={fromSeq} onChange={(e) => { setFrom(e.target.value); setRes(null) }}>{sorted.map(opt)}</select></Field>
+        <Field label="Deri ID"><select value={toSeq} onChange={(e) => { setTo(e.target.value); setRes(null) }}>{sorted.map(opt)}</select></Field>
+      </div>
+      <button className="btn primary big full" disabled={busy} onClick={run}>{busy ? 'Duke llogaritur…' : 'LLOGARIT ID E SELEKTUARA'}</button>
+
+      {res && (
+        <div className="calc-res">
+          <p className="center muted">ID {res.from.code} · {dateOnly(res.from.day)} deri ID {res.to.code} · {dateOnly(res.to.day)}</p>
+          <div className="kv"><span>Numri i faturave</span><b>{res.fatura}</b></div>
+          <div className="kv"><span>Produkte të shitura</span><b>{Number(res.artikuj)}</b></div>
+          <div className="kv"><span>Mesatarja e pazarit ditor</span><b>{money(res.mes_ditore)}</b></div>
+          <div className="kv"><span>Mesatarja e çmimit të shitjes</span><b>{money(res.mes_cmimi)}</b></div>
+          {res.shpenzime.map((x) => <div key={x.note} className="kv sub"><span>{x.note}</span><b className="red">−{money(x.total)}</b></div>)}
+          {res.te_hyra.map((x) => <div key={x.note} className="kv sub"><span>{x.note}</span><b className="green">+{money(x.total)}</b></div>)}
+          <div className="kv"><span>Totali para shpenzimeve</span><b>{money(res.pazari, 'LEK')}</b></div>
+          <div className="kv"><span>Totali i shpenzimeve</span><b className="red">−{money(res.dalje, 'LEK')}</b></div>
+          <div className="kv total"><span>Totali pas shpenzimeve</span><b>{money(res.pas, 'LEK')}</b></div>
+          <button className="btn ghost full" onClick={() => savePdf(economyPdf(res), `Ekonomia-${res.from.code}_${res.to.code}.pdf`)}>Shkarko përsëri PDF</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ---------------- PAGESË + / − për një ID ----------------
+function PaymentModal({ agentId, storeName, days, dayId, onClose, onSaved }) {
+  const [kind, setKind] = useState('dalje')
+  const [day, setDay] = useState(String(dayId))
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const plus = kind === 'hyrje'
+
   const save = async (e) => {
     e.preventDefault()
     const a = Number(String(amount).replace(',', '.'))
@@ -297,7 +195,7 @@ function PaymentModal({ kind, agentId, agentName, onClose, onSaved }) {
     if (!note.trim()) return notify('Shkruani përshkrimin (p.sh. Qeraja).', 'error')
     setBusy(true)
     try {
-      await rpc('sis_agent_payment', { p_agent_id: agentId, p_kind: kind, p_amount: a, p_note: note })
+      await rpc('sis_agent_payment', { p_agent_id: agentId, p_day_id: Number(day), p_kind: kind, p_amount: a, p_note: note })
       notify('Pagesa u regjistrua.')
       onSaved()
     } catch (err) {
@@ -306,10 +204,21 @@ function PaymentModal({ kind, agentId, agentName, onClose, onSaved }) {
       setBusy(false)
     }
   }
+
   return (
-    <Modal title={`${plus ? 'Pagesë +' : 'Pagesë −'} për ${agentName}`} onClose={onClose}>
+    <Modal title="Pagesë e re" onClose={onClose}>
       <form onSubmit={save}>
-        <Field label="Përshkrimi"><input autoFocus value={note} placeholder={plus ? 'p.sh. Depozitë' : 'p.sh. Qeraja, Paga e punëtorëve'} onChange={(e) => setNote(e.target.value)} /></Field>
+        <div className="kv"><span>Dyqani</span><b>📍 {storeName}</b></div>
+        <Field label="Për cilën ID">
+          <select value={day} onChange={(e) => setDay(e.target.value)}>
+            {days.map((d) => <option key={d.id} value={d.id}>ID {d.code} · {dateOnly(d.day)}</option>)}
+          </select>
+        </Field>
+        <div className="seg full">
+          <button type="button" className={!plus ? 'active minus' : ''} onClick={() => setKind('dalje')}>− Shpenzim</button>
+          <button type="button" className={plus ? 'active plus' : ''} onClick={() => setKind('hyrje')}>+ Pagesë hyrëse</button>
+        </div>
+        <Field label="Përshkrimi"><input value={note} placeholder={plus ? 'p.sh. Depozitë' : 'p.sh. Qeraja, Paga e punëtorëve'} onChange={(e) => setNote(e.target.value)} /></Field>
         {!plus && (
           <div className="quick">
             {['Qeraja', 'Paga e punëtorëve', 'Drita', 'Uji', 'Furnizim'].map((x) => <button type="button" key={x} onClick={() => setNote(x)}>{x}</button>)}
@@ -321,6 +230,62 @@ function PaymentModal({ kind, agentId, agentName, onClose, onSaved }) {
           <button className={`btn ${plus ? 'success' : 'danger'}`} disabled={busy}>{busy ? 'Duke ruajtur…' : 'Regjistro'}</button>
         </div>
       </form>
+    </Modal>
+  )
+}
+
+// ---------------- Faturat e një ID-je ----------------
+function DayInvoices({ day, onClose, onChanged }) {
+  const { data, loading, reload } = useLoad(() => rpc('sis_day_invoices', { p_day_id: day.id }), [day.id])
+  const [open, setOpen] = useState(null)
+
+  const show = async (id) => {
+    try { setOpen(await rpc('sis_get_invoice', { p_id: id })) } catch (e) { notifyError(e) }
+  }
+  const remove = async (i) => {
+    const pin = await askPin(`Fshi faturën ${i.number}?`, `Fatura (${money(i.total, 'LEK')}) hiqet nga pazari.\nMund ta ktheni me butonin "Zhbëj".`)
+    if (!pin) return
+    try {
+      await rpc('sis_delete', { p_type: 'invoice', p_id: i.id, p_pin: pin })
+      notify('Fatura u fshi.')
+      setOpen(null)
+      reload()
+      onChanged()
+    } catch (e) { notifyError(e) }
+  }
+
+  if (open) {
+    return (
+      <Modal title={`Fatura ${open.number}`} onClose={() => setOpen(null)}>
+        <p className="muted">{dateTime(open.created_at).slice(0, 10)} · 🕒 Ora lokale: {open.local_time || dateTime(open.created_at).slice(11)}</p>
+        {open.items.map((it) => (
+          <div key={it.id} className="kv"><span>{Number(it.qty)} × {it.name}</span><b>{money(it.line_total)}</b></div>
+        ))}
+        <div className="kv total"><span>TOTALI</span><b>{money(open.total, open.currency)}</b></div>
+        <div className="row end wrap">
+          <button className="btn danger-ghost" onClick={() => remove(open)}>Fshi</button>
+          <button className="btn ghost" onClick={() => savePdf(invoicePdf(open), `Fatura-${open.number}.pdf`)}>PDF</button>
+          <button className="btn primary" onClick={() => setOpen(null)}>Mbyll</button>
+        </div>
+      </Modal>
+    )
+  }
+  return (
+    <Modal title={`Faturat – ID ${day.code}`} onClose={onClose}>
+      {loading && !data ? <div className="spinner" /> : !data?.length ? <Empty>Nuk ka fatura.</Empty> : (
+        <div className="inv-list">
+          {data.map((i) => (
+            <div key={i.id} className="inv-row static">
+              <button className="grow left plain" onClick={() => show(i.id)}>
+                <b>{i.number}</b>
+                <div className="muted small">Turni {i.turn_no} · 🕒 {i.local_time || dateTime(i.created_at).slice(11)}</div>
+              </button>
+              <b className="inv-amount">{money(i.total)}</b>
+              <button className="icon-btn del" title="Fshi faturën" onClick={() => remove(i)}>🗑</button>
+            </div>
+          ))}
+        </div>
+      )}
     </Modal>
   )
 }

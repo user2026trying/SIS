@@ -42,13 +42,13 @@ SIS/
 
 ## Si funksionon
 
-- **Agjenti**: shet vetëm në LEK me kesh, sheh faturat dhe top produktet e turnit dhe mbyll turnin
-  duke shkruar emrin e vet. Nëse turni harrohet hapur, mbyllet automatikisht në ora 00:00.
-- **Zyra**: Agjentët (çdo agjent ka faqen e vet; turnet e një dite mblidhen në një rresht),
-  Produktet, Ekonomia mujore (pazari, pagesat + / − dhe bilanci i një agjenti, me PDF),
-  Historiku i veprimeve me "Zhbëj", Cilësimet.
+- **Agjenti** (kompjuter): shet vetëm në LEK me kesh; çdo faturë tregon orën lokale të kompjuterit.
+  Mbyll turnin duke shkruar emrin e vet (maksimumi 3 turne në ditë; pa mbyllje, turni mbyllet vetë në 00:00).
+- **Zyra** (telefon): Ekonomia mujore – çdo ditë ka një ID (p.sh. 001-5Maji) me 1–3 turne brenda saj;
+  pagesat + / − lidhen me një ID; "LLOGARIT ID E SELEKTUARA" nxjerr raportin PDF nga një ID te tjetra.
+  Çdo fshirje kërkon kodin e fshirjes dhe mund të kthehet me "Zhbëj".
 - **ÇAKTIVO AGJENTIN**: bllokon agjentin menjëherë në server; çdo skedë e hapur kalon
-  brenda pak sekondash te ekrani **START NEW GAME TO PLAY**. Rifreskimi ose hyrja e re
+  brenda pak sekondash te faqja **PLAY RADIO FM 98.1**. Rifreskimi ose hyrja e re
   nuk e zhbllokojnë. **AKTIVO AGJENTIN** e lejon përsëri të hyjë.
 - **Faturat dhe libri financiar nuk fshihen kurrë** (mbrohen nga databaza). Përdoret
   anulimi (storno) ose arkivimi. Produktet, kategoritë dhe agjentët pa historik mund të fshihen.

@@ -1,20 +1,21 @@
 // Ekrani i Zyrës: agjentët, produktet, ekonomia mujore, historiku, cilësimet.
 import { useEffect, useState } from 'react'
 import { rpc } from './supabase.js'
-import { money, dateTime, notify, notifyError, ask, Modal, Field, Empty, useLoad } from './ui.jsx'
-import { AgentView, Economy } from './OfficeFinance.jsx'
+import { money, dateTime, notify, notifyError, ask, askPin, Modal, Field, Empty, useLoad } from './ui.jsx'
+import { Economy } from './OfficeFinance.jsx'
 
+// [çelësi, ikona, emri i plotë, emri i shkurtër për telefon]
 const MENU = [
-  ['agents', 'Agjentët'],
-  ['products', 'Produktet'],
-  ['economy', 'Ekonomia mujore'],
-  ['history', 'Historiku i veprimeve'],
-  ['settings', 'Cilësimet'],
+  ['economy', '💰', 'Ekonomia mujore', 'Ekonomia'],
+  ['agents', '👤', 'Agjentët', 'Agjentët'],
+  ['products', '👕', 'Produktet', 'Produktet'],
+  ['history', '↶', 'Historiku i veprimeve', 'Historiku'],
+  ['settings', '⚙️', 'Cilësimet', 'Cilësimet'],
 ]
 
 export default function Office({ user, onLogout }) {
-  const [page, setPage] = useState('agents')
-  const [agentId, setAgentId] = useState(null) // agjenti që po shikohet (gjithmonë vetëm një)
+  const [page, setPage] = useState('economy')
+  const [agentId, setAgentId] = useState(null) // dyqani i zgjedhur te Ekonomia (gjithmonë vetëm një)
   const base = useLoad(() => rpc('sis_office_data'), [])
   const b = base.data || { stores: [], agents: [], categories: [], products: [] }
   const props = { base: b, reload: base.reload }
@@ -41,18 +42,23 @@ export default function Office({ user, onLogout }) {
         <div className="brand">SIS</div>
         <div className="who light">Zyra · {user.username}</div>
         <nav>
-          {MENU.map(([k, label]) => (
-            <button key={k} className={page === k ? 'active' : ''} onClick={() => { setPage(k); setAgentId(null); base.reload() }}>{label}</button>
+          {MENU.map(([k, icon, label, short]) => (
+            <button key={k} className={page === k ? 'active' : ''} onClick={() => { setPage(k); base.reload() }}>
+              <span className="nav-icon">{icon}</span>
+              <span className="nav-full">{label}</span>
+              <span className="nav-short">{short}</span>
+            </button>
           ))}
         </nav>
-        <button className="btn undo-btn" onClick={undoLast}>↶ Zhbëj hapin e fundit</button>
-        <button className="btn ghost light" onClick={onLogout}>Dil</button>
+        <div className="side-actions">
+          <button className="btn undo-btn" onClick={undoLast}>↶ Zhbëj<span className="nav-full"> hapin e fundit</span></button>
+          <button className="btn ghost light" onClick={onLogout}>Dil</button>
+        </div>
       </aside>
       <main className="office-main" key={ver}>
-        {page === 'agents' && !agentId && <Agents {...props} onView={setAgentId} />}
-        {page === 'agents' && agentId && <AgentView agentId={agentId} onBack={() => { setAgentId(null); base.reload() }} />}
+        {page === 'agents' && <Agents {...props} onView={(id) => { setAgentId(id); setPage('economy') }} />}
         {page === 'products' && <Products {...props} />}
-        {page === 'economy' && <Economy {...props} />}
+        {page === 'economy' && <Economy {...props} agentId={agentId} setAgentId={setAgentId} />}
         {page === 'history' && <History onUndone={refreshAll} />}
         {page === 'settings' && <Settings {...props} />}
       </main>
@@ -86,9 +92,10 @@ function Agents({ base, reload, onView }) {
     }
   }
   const remove = async (a) => {
-    if (!(await ask({ title: 'Fshi agjentin?', message: `"${a.full_name || a.username}" do të fshihet. Një agjent që ka bërë shitje nuk fshihet – ai vetëm çaktivizohet.`, confirm: 'Po, fshije', danger: true }))) return
+    const pin = await askPin('Fshi agjentin?', `"${a.full_name || a.username}" do të fshihet. Një agjent që ka shitje nuk fshihet pa fshirë më parë të dhënat e tij.`)
+    if (!pin) return
     try {
-      await rpc('sis_delete', { p_type: 'agent', p_id: a.id })
+      await rpc('sis_delete', { p_type: 'agent', p_id: a.id, p_pin: pin })
       notify('Agjenti u fshi.')
       reload()
     } catch (e) {
@@ -102,7 +109,7 @@ function Agents({ base, reload, onView }) {
         <h1>Agjentët</h1>
         <button className="btn primary" onClick={() => setEdit({})}>+ Agjent i ri</button>
       </div>
-      <p className="muted">Klikoni <b>Shiko agjentin</b> për të parë ditët dhe pazarin e tij. Çdo agjent ka faqen e vet.</p>
+      <p className="muted">Klikoni <b>Shiko agjentin</b> për të parë ekonominë e tij. Çdo dyqan llogaritet veçmas.</p>
       {!agents.length ? <div className="card"><Empty>Nuk ka agjentë. Shtoni agjentin e parë.</Empty></div> : (
         <div className="agent-cards">
           {agents.map((a) => (
@@ -313,10 +320,10 @@ function DeleteBtn({ type, item, reload }) {
     let extra = ''
     if (type === 'product' && item.sold) extra = '\nFaturat e vjetra do ta ruajnë emrin dhe çmimin e produktit.'
     if (type === 'category' && item.product_count) extra = `\n${item.product_count} produkte do të mbeten pa kategori.`
-    const ok = await ask({ title: `Fshi ${TYPE_NAME[type]}?`, message: `"${name}" do të fshihet. Mund ta zhbëni nga "Historiku i veprimeve".${extra}`, confirm: 'Po, fshije', danger: true })
-    if (!ok) return
+    const pin = await askPin(`Fshi ${TYPE_NAME[type]}?`, `"${name}" do të fshihet. Mund ta zhbëni me butonin "Zhbëj".${extra}`)
+    if (!pin) return
     try {
-      await rpc('sis_delete', { p_type: type, p_id: item.id })
+      await rpc('sis_delete', { p_type: type, p_id: item.id, p_pin: pin })
       notify('U fshi.')
       reload()
     } catch (e) {
@@ -342,13 +349,13 @@ function Settings({ base, reload }) {
     }
   }
   const changePin = async () => {
-    const old = await ask({ title: 'Kodi aktual i resetimit', input: 'Kodi aktual', password: true, confirm: 'Vazhdo' })
+    const old = await ask({ title: 'Kodi aktual i fshirjes', input: 'Kodi aktual', password: true, confirm: 'Vazhdo' })
     if (!old) return
-    const neu = await ask({ title: 'Kodi i ri i resetimit', message: 'Të paktën 4 karaktere.', input: 'Kodi i ri', password: true, confirm: 'Ruaj' })
+    const neu = await ask({ title: 'Kodi i ri i fshirjes', message: 'Të paktën 4 karaktere.', input: 'Kodi i ri', password: true, confirm: 'Ruaj' })
     if (!neu) return
     try {
       await rpc('sis_set_reset_pin', { p_old: old, p_new: neu })
-      notify('Kodi i resetimit u ndryshua.')
+      notify('Kodi i fshirjes u ndryshua.')
     } catch (e) {
       notifyError(e)
     }
@@ -377,8 +384,8 @@ function Settings({ base, reload }) {
               ))}
             </tbody>
           </table>
-          <h2>Kodi i resetimit të pazarit</h2>
-          <p className="muted">Kërkohet te Ekonomia mujore → "Reseto pazarin". Kodi fillestar është 1234.</p>
+          <h2>Kodi i fshirjes</h2>
+          <p className="muted">Kërkohet për çdo fshirje (fatura, turne, ID, pagesa, "Fshi të gjitha"). Kodi fillestar është 1234.</p>
           <button className="btn ghost" onClick={changePin}>Ndrysho kodin</button>
           <h2 className="top-gap">Mirëmbajtja</h2>
           <p className="muted">Fshin sesionet e vjetra dhe regjistrat e hyrjeve.</p>

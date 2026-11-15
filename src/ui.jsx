@@ -73,6 +73,10 @@ export function ask(opts) {
   return new Promise((resolve) => openDialog?.({ ...opts, resolve }))
 }
 
+// Çdo fshirje kërkon kodin e fshirjes (verifikohet në server). Kthen kodin ose false.
+export const askPin = (title, message) =>
+  ask({ title, message, input: 'Kodi i fshirjes', password: true, confirm: 'Fshi', danger: true })
+
 export function DialogHost() {
   const [d, setD] = useState(null)
   const [text, setText] = useState('')

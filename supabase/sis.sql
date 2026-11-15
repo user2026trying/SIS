@@ -96,6 +96,22 @@ create unique index if not exists shifts_one_open on shifts (agent_id) where clo
 alter table shifts add column if not exists auto_closed boolean not null default false;
 alter table shifts add column if not exists closed_by_name text;  -- emri i punonjëses që mbylli turnin
 
+-- ID-ja e ditës: krijohet kur mbyllet turni i parë i ditës (p.sh. 001-5Maji).
+-- Turnet e tjera të së njëjtës ditë (maksimumi 3) bashkohen në të njëjtën ID.
+create table if not exists sis_days (
+  id         serial primary key,
+  agent_id   int not null references users(id),
+  store_id   int not null references stores(id),
+  day        date not null,
+  seq        int not null,
+  code       text not null,
+  created_at timestamptz not null default now(),
+  unique (agent_id, day),
+  unique (agent_id, seq)
+);
+alter table shifts add column if not exists day_id int references sis_days(id);
+alter table shifts add column if not exists turn_no int;
+
 create table if not exists invoices (
   id            serial primary key,
   number        text not null unique,
@@ -114,6 +130,8 @@ create table if not exists invoices (
   archived      boolean not null default false,
   created_at    timestamptz not null default now()
 );
+
+alter table invoices add column if not exists local_time text;  -- ora lokale e kompjuterit të agjentit
 
 create table if not exists invoice_items (
   id          serial primary key,
@@ -142,6 +160,7 @@ create table if not exists ledger (
 );
 -- pagesat + / − të Zyrës lidhen me një agjent të vetëm (Ekonomia mujore)
 alter table ledger add column if not exists agent_id int references users(id);
+alter table ledger add column if not exists day_id int references sis_days(id);  -- pagesa i përket një ID-je
 create index if not exists ledger_store_month on ledger (store_id, month);
 create index if not exists ledger_created on ledger (created_at);
 create index if not exists invoices_created on invoices (created_at);
@@ -315,11 +334,40 @@ declare v int;
 begin
   select id into v from shifts where agent_id = u.id and closed_at is null;
   if v is null then
+    if (select count(*) from shifts where agent_id = u.id
+          and (opened_at at time zone 'Europe/Tirane')::date = _sis_today()) >= 3 then
+      raise exception 'Sot janë mbyllur 3 turne (maksimumi). Shitjet vazhdojnë nesër.';
+    end if;
     insert into shifts (agent_id, store_id) values (u.id, u.store_id)
     on conflict do nothing returning id into v;
     if v is null then select id into v from shifts where agent_id = u.id and closed_at is null; end if;
   end if;
   return v;
+end $$;
+
+-- Mbyll një turn dhe e lidh me ID-në e ditës (e krijon nëse është turni i parë i ditës)
+create or replace function _sis_finish_shift(p_shift int, p_name text, p_closed timestamptz, p_auto boolean) returns void
+language plpgsql security definer set search_path = public, extensions as $$
+declare sh shifts; v_day date; v_did int; v_seq int; v_tot jsonb;
+begin
+  select * into sh from shifts where id = p_shift;
+  v_day := (sh.opened_at at time zone 'Europe/Tirane')::date;
+  select id into v_did from sis_days where agent_id = sh.agent_id and day = v_day;
+  if v_did is null then
+    select coalesce(max(seq), 0) + 1 into v_seq from sis_days where agent_id = sh.agent_id;
+    insert into sis_days (agent_id, store_id, day, seq, code)
+    values (sh.agent_id, sh.store_id, v_day, v_seq,
+            lpad(v_seq::text, 3, '0') || '-' || replace((select name from stores where id = sh.store_id), ' ', ''))
+    returning id into v_did;
+  end if;
+  v_tot := _sis_totals(null, null, null, sh.id, null);
+  update shifts set
+    closed_at = coalesce(closed_at, p_closed), closed_by_name = coalesce(closed_by_name, p_name), auto_closed = auto_closed or p_auto,
+    totals = coalesce(totals, v_tot),
+    expected_lek = (v_tot -> 'LEK' ->> 'kesh')::numeric, expected_eur = (v_tot -> 'EUR' ->> 'kesh')::numeric,
+    day_id = v_did,
+    turn_no = (select count(*) + 1 from shifts x where x.day_id = v_did and x.id <> sh.id)
+  where id = sh.id;
 end $$;
 
 create or replace function _sis_invoice_json(p_id int) returns jsonb
@@ -347,16 +395,12 @@ $$;
 -- mbyllet me orën 00:00 të ditës pasardhëse (nëse agjenti harron ta mbyllë).
 create or replace function _sis_autoclose() returns void
 language plpgsql security definer set search_path = public, extensions as $$
+declare r record;
 begin
-  update shifts sh set
-    closed_at    = _sis_day_start((sh.opened_at at time zone 'Europe/Tirane')::date + 1),
-    totals       = _sis_totals(null, null, null, sh.id, null),
-    expected_lek = (_sis_totals(null, null, null, sh.id, null) -> 'LEK' ->> 'kesh')::numeric,
-    expected_eur = (_sis_totals(null, null, null, sh.id, null) -> 'EUR' ->> 'kesh')::numeric,
-    auto_closed  = true,
-    closed_by_name = 'Automatik 00:00',
-    note         = 'Mbyllur automatikisht në ora 00:00'
-  where sh.closed_at is null and sh.opened_at < _sis_day_start(_sis_today());
+  for r in select id, opened_at from shifts where closed_at is null and opened_at < _sis_day_start(_sis_today()) order by id loop
+    perform _sis_finish_shift(r.id, 'Automatik 00:00',
+            _sis_day_start((r.opened_at at time zone 'Europe/Tirane')::date + 1), true);
+  end loop;
 end $$;
 
 -- ---------------------------------------------------------------------
@@ -526,7 +570,8 @@ end $$;
 -- ---------------------------------------------------------------------
 -- API: AGJENTI (shitja, faturat, pagesat, turni)
 -- ---------------------------------------------------------------------
-create or replace function sis_create_invoice(p_token text, p_items jsonb, p_currency text, p_method text, p_paid numeric)
+drop function if exists sis_create_invoice(text, jsonb, text, text, numeric);
+create or replace function sis_create_invoice(p_token text, p_items jsonb, p_currency text, p_method text, p_paid numeric, p_local_time text default null)
 returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   u users; p products; it jsonb; v_qty numeric; v_price numeric; v_line numeric;
@@ -563,8 +608,8 @@ begin
   update stores set inv_counter = inv_counter + 1 where id = u.store_id returning code, inv_counter into v_code, v_n;
   v_number := v_code || '-' || to_char(now() at time zone 'Europe/Tirane', 'YYYY') || '-' || lpad(v_n::text, 6, '0');
 
-  insert into invoices (number, store_id, agent_id, shift_id, currency, method, total, paid, change_amount)
-  values (v_number, u.store_id, u.id, v_shift, p_currency, p_method, v_total, v_paid, v_paid - v_total)
+  insert into invoices (number, store_id, agent_id, shift_id, currency, method, total, paid, change_amount, local_time)
+  values (v_number, u.store_id, u.id, v_shift, p_currency, p_method, v_total, v_paid, v_paid - v_total, left(nullif(trim(coalesce(p_local_time, '')), ''), 40))
   returning id into v_inv;
 
   insert into invoice_items (invoice_id, product_id, name, price, qty, line_total)
@@ -642,18 +687,13 @@ drop function if exists sis_close_shift(text, numeric, numeric, text);
 -- Mbyllja e turnit: kërkohet emri i punonjëses që po e mbyll
 create or replace function sis_close_shift(p_token text, p_name text)
 returns jsonb language plpgsql security definer set search_path = public, extensions as $$
-declare u users; v_shift int; v_tot jsonb; v_name text := trim(coalesce(p_name, ''));
+declare u users; v_shift int; v_name text := trim(coalesce(p_name, ''));
 begin
   u := _sis_auth(p_token, 'agent');
   if length(v_name) < 2 then raise exception 'Shkruani emrin tuaj për të mbyllur turnin.'; end if;
   select id into v_shift from shifts where agent_id = u.id and closed_at is null for update;
   if v_shift is null then raise exception 'Nuk keni turn të hapur. Turni hapet automatikisht me shitjen e parë.'; end if;
-  v_tot := _sis_totals(null, null, null, v_shift, null);
-  update shifts set closed_at = now(), closed_by_name = v_name,
-         expected_lek = (v_tot -> 'LEK' ->> 'kesh')::numeric,
-         expected_eur = (v_tot -> 'EUR' ->> 'kesh')::numeric,
-         totals = v_tot
-   where id = v_shift;
+  perform _sis_finish_shift(v_shift, v_name, now(), false);
   return _sis_shift_json(v_shift);
 end $$;
 
@@ -843,11 +883,75 @@ begin
 end $$;
 
 -- Fshirja (vetëm kur nuk prish historikun financiar)
-create or replace function sis_delete(p_token text, p_type text, p_id int) returns boolean
+drop function if exists sis_delete(text, text, int);
+
+create or replace function _sis_check_pin(p_pin text) returns void
 language plpgsql security definer set search_path = public, extensions as $$
-declare u users; v_row jsonb; v_refs jsonb; v_items jsonb; v_ledger jsonb; v_month text;
+declare v_hash text;
+begin
+  select value into v_hash from sis_settings where key = 'reset_pin';
+  if v_hash is null or v_hash <> crypt(coalesce(p_pin, ''), v_hash) then raise exception 'Kodi i fshirjes është i gabuar.'; end if;
+end $$;
+
+-- Fshin (dhe kthen si kopje për "Zhbëj") të dhënat e shitjeve: një turn, një ID ditore ose gjithçka të një agjenti
+create or replace function _sis_wipe(p_agent int, p_day int, p_shift int) returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+declare v_s int[]; v_d int[]; v_i int[]; v_snap jsonb; v_sday int;
+begin
+  if p_shift is not null then
+    select array_agg(id), max(day_id) into v_s, v_sday from shifts where id = p_shift;
+    v_d := '{}';
+  elsif p_day is not null then
+    select coalesce(array_agg(id), '{}') into v_s from shifts where day_id = p_day;
+    v_d := array[p_day];
+  else
+    select coalesce(array_agg(id), '{}') into v_s from shifts where agent_id = p_agent;
+    select coalesce(array_agg(id), '{}') into v_d from sis_days where agent_id = p_agent;
+  end if;
+  select coalesce(array_agg(id), '{}') into v_i from invoices
+   where shift_id = any(v_s) or (p_shift is null and p_day is null and agent_id = p_agent);
+  -- turni i fundit i një ID-je pa pagesa: fshihet edhe ID-ja
+  if v_sday is not null and not exists (select 1 from shifts where day_id = v_sday and id <> p_shift)
+     and not exists (select 1 from ledger where day_id = v_sday) then
+    v_d := array[v_sday];
+  end if;
+  v_snap := jsonb_build_object(
+    'days',     coalesce((select jsonb_agg(to_jsonb(x)) from sis_days x where x.id = any(v_d)), '[]'::jsonb),
+    'shifts',   coalesce((select jsonb_agg(to_jsonb(x)) from shifts x where x.id = any(v_s)), '[]'::jsonb),
+    'invoices', coalesce((select jsonb_agg(to_jsonb(x)) from invoices x where x.id = any(v_i)), '[]'::jsonb),
+    'items',    coalesce((select jsonb_agg(to_jsonb(x)) from invoice_items x where x.invoice_id = any(v_i)), '[]'::jsonb),
+    'ledger',   coalesce((select jsonb_agg(to_jsonb(x)) from ledger x where x.invoice_id = any(v_i) or x.shift_id = any(v_s)
+                            or x.day_id = any(v_d) or (p_shift is null and p_day is null and x.agent_id = p_agent)), '[]'::jsonb));
+  perform set_config('sis.allow_change', 'on', true);
+  delete from ledger x where x.invoice_id = any(v_i) or x.shift_id = any(v_s) or x.day_id = any(v_d)
+     or (p_shift is null and p_day is null and x.agent_id = p_agent);
+  delete from invoice_items where invoice_id = any(v_i);
+  delete from invoices where id = any(v_i);
+  delete from shifts where id = any(v_s);
+  delete from sis_days where id = any(v_d);
+  return v_snap;
+end $$;
+
+create or replace function _sis_restore(p_snap jsonb) returns void
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  perform set_config('sis.allow_change', 'on', true);
+  insert into sis_days select * from jsonb_populate_recordset(null::sis_days, p_snap -> 'days');
+  insert into shifts select * from jsonb_populate_recordset(null::shifts, p_snap -> 'shifts');
+  insert into invoices select * from jsonb_populate_recordset(null::invoices, p_snap -> 'invoices');
+  insert into invoice_items select * from jsonb_populate_recordset(null::invoice_items, p_snap -> 'items');
+  insert into ledger select * from jsonb_populate_recordset(null::ledger, p_snap -> 'ledger');
+exception when unique_violation then
+  raise exception 'Nuk mund të zhbëhet: ndërkohë janë krijuar të dhëna të reja me të njëjtin numër.';
+end $$;
+
+-- Çdo fshirje kërkon kodin e fshirjes dhe regjistrohet te Historiku (mund të zhbëhet)
+create or replace function sis_delete(p_token text, p_type text, p_id int, p_pin text) returns boolean
+language plpgsql security definer set search_path = public, extensions as $$
+declare u users; v_row jsonb; v_refs jsonb; v_items jsonb; v_ledger jsonb; v_name text; v_snap jsonb;
 begin
   u := _sis_auth(p_token, 'office');
+  perform _sis_check_pin(p_pin);
   perform set_config('sis.allow_change', 'on', true);
   if p_type = 'product' then
     select to_jsonb(p) into v_row from products p where id = p_id;
@@ -867,32 +971,42 @@ begin
     if v_row is null then raise exception 'Agjenti nuk u gjet.'; end if;
     if exists (select 1 from invoices where agent_id = p_id) or exists (select 1 from ledger where user_id = p_id or agent_id = p_id)
        or exists (select 1 from shifts where agent_id = p_id) then
-      raise exception 'Ky agjent ka shitje dhe nuk mund të fshihet. Përdorni ÇAKTIVO AGJENTIN.';
+      raise exception 'Ky agjent ka shitje. Fshini fillimisht të dhënat e tij (Fshi të gjitha) ose përdorni ÇAKTIVO AGJENTIN.';
     end if;
     delete from users where id = p_id;
     perform _sis_log(u, 'delete_agent', 'Fshirje agjenti: ' || (v_row ->> 'username'), jsonb_build_object('row', v_row));
   elsif p_type = 'invoice' then
     select to_jsonb(i) into v_row from invoices i where id = p_id;
     if v_row is null then raise exception 'Fatura nuk u gjet.'; end if;
-    select min(l.month) into v_month from ledger l
-     where l.invoice_id = p_id and exists (select 1 from month_closings c where c.store_id = l.store_id and c.month = l.month);
-    if v_month is not null then raise exception 'Muaji % është i mbyllur. Rihapeni fillimisht muajin.', v_month; end if;
     select coalesce(jsonb_agg(to_jsonb(ii)), '[]'::jsonb) into v_items from invoice_items ii where invoice_id = p_id;
     select coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) into v_ledger from ledger l where invoice_id = p_id;
     delete from ledger where invoice_id = p_id;
     delete from invoice_items where invoice_id = p_id;
     delete from invoices where id = p_id;
-    perform _sis_log(u, 'delete_invoice', 'Fshirje fature: ' || (v_row ->> 'number') || ' (' || (v_row ->> 'total') || ' ' || (v_row ->> 'currency') || ')',
+    perform _sis_log(u, 'delete_invoice', 'Fshirje fature: ' || (v_row ->> 'number') || ' (' || (v_row ->> 'total') || ' LEK)',
                      jsonb_build_object('row', v_row, 'items', v_items, 'ledger', v_ledger));
   elsif p_type = 'payment' then
     select to_jsonb(l) into v_row from ledger l where id = p_id and kind in ('hyrje', 'dalje');
     if v_row is null then raise exception 'Pagesa nuk u gjet.'; end if;
-    if exists (select 1 from month_closings c where c.store_id = (v_row ->> 'store_id')::int and c.month = v_row ->> 'month') then
-      raise exception 'Muaji % është i mbyllur. Rihapeni fillimisht muajin.', v_row ->> 'month';
-    end if;
     delete from ledger where id = p_id;
-    perform _sis_log(u, 'delete_payment', 'Fshirje pagese: ' || (v_row ->> 'amount') || ' ' || (v_row ->> 'currency') || ' – ' || coalesce(v_row ->> 'note', ''),
+    perform _sis_log(u, 'delete_payment', 'Fshirje pagese: ' || (v_row ->> 'amount') || ' LEK – ' || coalesce(v_row ->> 'note', ''),
                      jsonb_build_object('row', v_row));
+  elsif p_type = 'shift' then
+    select 'Turni ' || coalesce(sh.turn_no::text, '') || ' i ' || coalesce(d.code, 'ditës') into v_name
+      from shifts sh left join sis_days d on d.id = sh.day_id where sh.id = p_id;
+    if v_name is null then raise exception 'Turni nuk u gjet.'; end if;
+    v_snap := _sis_wipe(null, null, p_id);
+    perform _sis_log(u, 'delete_shift', 'Fshirje turni: ' || v_name, jsonb_build_object('snap', v_snap));
+  elsif p_type = 'day' then
+    select code into v_name from sis_days where id = p_id;
+    if v_name is null then raise exception 'ID-ja nuk u gjet.'; end if;
+    v_snap := _sis_wipe(null, p_id, null);
+    perform _sis_log(u, 'delete_day', 'Fshirje e ID ' || v_name || ' (turnet, faturat, pagesat)', jsonb_build_object('snap', v_snap));
+  elsif p_type = 'all' then
+    select coalesce(nullif(full_name, ''), username) into v_name from users where id = p_id and role = 'agent';
+    if v_name is null then raise exception 'Agjenti nuk u gjet.'; end if;
+    v_snap := _sis_wipe(p_id, null, null);
+    perform _sis_log(u, 'delete_all', 'FSHI TË GJITHA: ' || v_name, jsonb_build_object('snap', v_snap));
   else
     raise exception 'Lloj i pavlefshëm.';
   end if;
@@ -1120,77 +1234,98 @@ begin
                 from ledger l where l.agent_id = a.id and l.kind in ('hyrje', 'dalje') and l.month = v_m), '[]'::jsonb));
 end $$;
 
--- EKONOMIA: të dhënat e NJË agjenti për periudhën që Zyra ka ruajtur për të.
--- Nëse pazari është resetuar, numërohet vetëm ajo që ka ndodhur pas resetimit.
+-- EKONOMIA: NJË agjent (dyqan). Çdo ditë ka një ID me 1–3 turne brenda saj.
+drop function if exists sis_economy_period(text, int, date, date);
+drop function if exists sis_reset_pazari(text, int, text);
+drop function if exists sis_agent_month(text, int, text);
+drop function if exists sis_agent_payment(text, int, text, numeric, text);
+
+create or replace function _sis_shift_stats(p_shift int) returns jsonb
+language sql stable as $$
+  select jsonb_build_object(
+    'fatura', count(*) filter (where i.status = 'paguar'),
+    'artikuj', coalesce(sum((select sum(ii.qty) from invoice_items ii where ii.invoice_id = i.id)) filter (where i.status = 'paguar'), 0),
+    'pazari', coalesce(sum(i.total) filter (where i.status = 'paguar'), 0))
+  from invoices i where i.shift_id = p_shift
+$$;
+
 create or replace function sis_economy(p_token text, p_agent_id int) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
-declare u users; a users; v_from date; v_to date; v_a timestamptz; v_b timestamptz;
-        v_pazari numeric; v_hyrje numeric; v_dalje numeric; v_fatura int; v_artikuj numeric; v_days int;
+declare u users; a users; v_open int;
 begin
   u := _sis_auth(p_token, 'office');
   select * into a from users where id = p_agent_id and role = 'agent';
   if a.id is null then raise exception 'Agjenti nuk u gjet.'; end if;
-  v_from := coalesce(a.eco_from, date_trunc('month', _sis_today())::date);
-  v_to   := coalesce(a.eco_to, (date_trunc('month', _sis_today()) + interval '1 month - 1 day')::date);
-  v_a := greatest(_sis_day_start(v_from), coalesce(a.eco_reset_at, '-infinity'::timestamptz));
-  v_b := _sis_day_start(v_to + 1);
-
-  select coalesce(sum(l.amount), 0) into v_pazari from ledger l
-   where l.user_id = a.id and l.kind in ('shitje', 'storno') and l.currency = 'LEK' and l.created_at >= v_a and l.created_at < v_b;
-  select coalesce(sum(l.amount) filter (where l.kind = 'hyrje'), 0), coalesce(-sum(l.amount) filter (where l.kind = 'dalje'), 0)
-    into v_hyrje, v_dalje from ledger l
-   where l.agent_id = a.id and l.kind in ('hyrje', 'dalje') and l.currency = 'LEK' and l.created_at >= v_a and l.created_at < v_b;
-  select count(*), count(distinct (i.created_at at time zone 'Europe/Tirane')::date) into v_fatura, v_days from invoices i
-   where i.agent_id = a.id and i.status = 'paguar' and i.created_at >= v_a and i.created_at < v_b;
-  select coalesce(sum(ii.qty), 0) into v_artikuj from invoice_items ii join invoices i on i.id = ii.invoice_id
-   where i.agent_id = a.id and i.status = 'paguar' and i.created_at >= v_a and i.created_at < v_b;
-
+  select id into v_open from shifts where agent_id = a.id and closed_at is null;
   return jsonb_build_object(
     'agent', jsonb_build_object('id', a.id, 'username', a.username, 'full_name', a.full_name,
               'store_name', (select name from stores where id = a.store_id)),
-    'from', v_from, 'to', v_to, 'saved', a.eco_from is not null,
-    'reset_at', case when a.eco_reset_at > _sis_day_start(v_from) then a.eco_reset_at end,
-    'pazari', v_pazari, 'hyrje', v_hyrje, 'dalje', v_dalje, 'bilanci', v_pazari + v_hyrje - v_dalje,
-    'fatura', v_fatura, 'artikuj', v_artikuj, 'dite', v_days,
-    'mes_ditore', case when v_days > 0 then round(v_pazari / v_days, 2) else 0 end,
-    'mes_cmimi', case when v_artikuj > 0 then round(v_pazari / v_artikuj, 2) else 0 end,
-    'payments', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'created_at', l.created_at, 'kind', l.kind,
-                  'amount', l.amount, 'note', l.note) order by l.id desc)
-                from ledger l where l.agent_id = a.id and l.kind in ('hyrje', 'dalje') and l.created_at >= v_a and l.created_at < v_b), '[]'::jsonb));
+    'open', case when v_open is null then null else
+              _sis_shift_stats(v_open) || jsonb_build_object('shift_id', v_open, 'opened_at', (select opened_at from shifts where id = v_open)) end,
+    'days', coalesce((select jsonb_agg(x.j order by x.seq desc) from (
+        select d.seq, jsonb_build_object('id', d.id, 'code', d.code, 'seq', d.seq, 'day', d.day,
+          'turns', coalesce((select jsonb_agg(_sis_shift_stats(sh.id) || jsonb_build_object('shift_id', sh.id, 'turn_no', sh.turn_no,
+                      'name', sh.closed_by_name, 'auto', sh.auto_closed, 'closed_at', sh.closed_at) order by sh.turn_no, sh.id)
+                    from shifts sh where sh.day_id = d.id), '[]'::jsonb),
+          'payments', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'kind', l.kind, 'amount', l.amount, 'note', l.note,
+                      'created_at', l.created_at) order by l.id)
+                    from ledger l where l.day_id = d.id and l.kind in ('hyrje', 'dalje')), '[]'::jsonb)) as j
+        from sis_days d where d.agent_id = a.id order by d.seq desc limit 400) x), '[]'::jsonb));
 end $$;
 
--- Ruan periudhën e Ekonomisë për një agjent (secili agjent ka të vetën)
-create or replace function sis_economy_period(p_token text, p_agent_id int, p_from date, p_to date) returns boolean
+-- LLOGARIT ID E SELEKTUARA: përmbledhja nga një ID deri te një ID tjetër (për PDF)
+create or replace function sis_economy_calc(p_token text, p_agent_id int, p_from_seq int, p_to_seq int) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
-declare u users; a users;
+declare u users; a users; v_lo int := least(p_from_seq, p_to_seq); v_hi int := greatest(p_from_seq, p_to_seq);
+        v_days int[]; v_n int; v_fat int; v_art numeric; v_paz numeric; v_hyr numeric; v_dal numeric;
 begin
   u := _sis_auth(p_token, 'office');
   select * into a from users where id = p_agent_id and role = 'agent';
   if a.id is null then raise exception 'Agjenti nuk u gjet.'; end if;
-  if p_from is null or p_to is null then raise exception 'Zgjidhni të dyja datat.'; end if;
-  if p_to < p_from then raise exception 'Data "Deri" nuk mund të jetë para datës "Nga".'; end if;
-  update users set eco_from = p_from, eco_to = p_to where id = a.id;
-  perform _sis_log(u, 'eco_period', format('Periudha e ekonomisë: %s – %s (%s)', to_char(p_from, 'DD.MM.YYYY'), to_char(p_to, 'DD.MM.YYYY'),
-                   coalesce(nullif(a.full_name, ''), a.username)),
-                   jsonb_build_object('id', a.id, 'from', a.eco_from, 'to', a.eco_to));
-  return true;
+  select array_agg(id), count(*) into v_days, v_n from sis_days where agent_id = a.id and seq between v_lo and v_hi;
+  if v_n is null or v_n = 0 then raise exception 'Zgjidhni ID-të për llogaritje.'; end if;
+  select count(*), coalesce(sum(i.total), 0),
+         coalesce(sum((select sum(ii.qty) from invoice_items ii where ii.invoice_id = i.id)), 0)
+    into v_fat, v_paz, v_art
+    from invoices i join shifts sh on sh.id = i.shift_id where sh.day_id = any(v_days) and i.status = 'paguar';
+  select coalesce(sum(l.amount) filter (where l.kind = 'hyrje'), 0), coalesce(-sum(l.amount) filter (where l.kind = 'dalje'), 0)
+    into v_hyr, v_dal from ledger l where l.day_id = any(v_days) and l.kind in ('hyrje', 'dalje');
+  return jsonb_build_object(
+    'agent', jsonb_build_object('id', a.id, 'username', a.username, 'full_name', a.full_name,
+              'store_name', (select name from stores where id = a.store_id)),
+    'from', (select jsonb_build_object('code', code, 'day', day) from sis_days where agent_id = a.id and seq >= v_lo order by seq limit 1),
+    'to',   (select jsonb_build_object('code', code, 'day', day) from sis_days where agent_id = a.id and seq <= v_hi order by seq desc limit 1),
+    'dite', v_n, 'fatura', v_fat, 'artikuj', v_art, 'pazari', v_paz,
+    'mes_ditore', round(v_paz / v_n, 2),
+    'mes_cmimi', case when v_art > 0 then round(v_paz / v_art, 2) else 0 end,
+    'hyrje', v_hyr, 'dalje', v_dal, 'pas', v_paz + v_hyr - v_dal,
+    'shpenzime', coalesce((select jsonb_agg(x order by x.total desc) from (
+        select l.note, -sum(l.amount) total, count(*) n from ledger l
+        where l.day_id = any(v_days) and l.kind = 'dalje' group by l.note) x), '[]'::jsonb),
+    'te_hyra', coalesce((select jsonb_agg(x order by x.total desc) from (
+        select l.note, sum(l.amount) total, count(*) n from ledger l
+        where l.day_id = any(v_days) and l.kind = 'hyrje' group by l.note) x), '[]'::jsonb),
+    'days', (select jsonb_agg(x order by x.seq) from (
+        select d.seq, d.code, d.day,
+          (select count(*) from shifts sh where sh.day_id = d.id) turne,
+          (select string_agg(sh.closed_by_name, ', ' order by sh.turn_no) from shifts sh where sh.day_id = d.id) emrat,
+          (select count(*) from invoices i join shifts sh on sh.id = i.shift_id where sh.day_id = d.id and i.status = 'paguar') fatura,
+          coalesce((select sum(ii.qty) from invoice_items ii join invoices i on i.id = ii.invoice_id join shifts sh on sh.id = i.shift_id
+                     where sh.day_id = d.id and i.status = 'paguar'), 0) artikuj,
+          coalesce((select sum(i.total) from invoices i join shifts sh on sh.id = i.shift_id where sh.day_id = d.id and i.status = 'paguar'), 0) pazari,
+          coalesce((select -sum(l.amount) from ledger l where l.day_id = d.id and l.kind = 'dalje'), 0) shpenzime
+        from sis_days d where d.id = any(v_days)) x));
 end $$;
 
--- Reseton pazarin e një agjenti (bilanci del 0,00). Kërkon kodin e resetimit.
--- Asgjë nuk fshihet: Ekonomia thjesht fillon të numërojë nga ky moment.
-create or replace function sis_reset_pazari(p_token text, p_agent_id int, p_pin text) returns boolean
+-- Faturat e një ID-je (të gjitha turnet e asaj dite)
+create or replace function sis_day_invoices(p_token text, p_day_id int) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
-declare u users; a users; v_hash text;
+declare u users;
 begin
   u := _sis_auth(p_token, 'office');
-  select * into a from users where id = p_agent_id and role = 'agent';
-  if a.id is null then raise exception 'Agjenti nuk u gjet.'; end if;
-  select value into v_hash from sis_settings where key = 'reset_pin';
-  if v_hash is null or v_hash <> crypt(coalesce(p_pin, ''), v_hash) then raise exception 'Kodi i resetimit është i gabuar.'; end if;
-  update users set eco_reset_at = now() where id = a.id;
-  perform _sis_log(u, 'reset_pazari', 'Resetim i pazarit: ' || coalesce(nullif(a.full_name, ''), a.username),
-                   jsonb_build_object('id', a.id, 'old', a.eco_reset_at));
-  return true;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'number', i.number, 'created_at', i.created_at,
+            'local_time', i.local_time, 'total', i.total, 'currency', i.currency, 'status', i.status, 'turn_no', sh.turn_no) order by i.id)
+          from invoices i join shifts sh on sh.id = i.shift_id where sh.day_id = p_day_id), '[]'::jsonb);
 end $$;
 
 create or replace function sis_set_reset_pin(p_token text, p_old text, p_new text) returns boolean
@@ -1199,30 +1334,31 @@ declare u users; v_hash text;
 begin
   u := _sis_auth(p_token, 'office');
   select value into v_hash from sis_settings where key = 'reset_pin';
-  if v_hash is null or v_hash <> crypt(coalesce(p_old, ''), v_hash) then raise exception 'Kodi aktual është i gabuar.'; end if;
+  if v_hash is null or v_hash <> crypt(coalesce(p_old, ''), v_hash) then raise exception 'Kodi aktual i fshirjes është i gabuar.'; end if;
   if length(coalesce(p_new, '')) < 4 then raise exception 'Kodi i ri duhet të ketë të paktën 4 karaktere.'; end if;
   update sis_settings set value = crypt(p_new, gen_salt('bf')) where key = 'reset_pin';
   return true;
 end $$;
 
--- Pagesë + ose − për një agjent (qera, paga, etj.) – vetëm Zyra
-create or replace function sis_agent_payment(p_token text, p_agent_id int, p_kind text, p_amount numeric, p_note text)
+-- Pagesë + ose − për një ID të një agjenti (qera, paga, etj.) – vetëm Zyra
+create or replace function sis_agent_payment(p_token text, p_agent_id int, p_day_id int, p_kind text, p_amount numeric, p_note text)
 returns boolean language plpgsql security definer set search_path = public, extensions as $$
-declare u users; a users; v_id bigint;
+declare u users; a users; d sis_days; v_id bigint;
 begin
   u := _sis_auth(p_token, 'office');
   select * into a from users where id = p_agent_id and role = 'agent';
-  if a.id is null or a.store_id is null then raise exception 'Zgjidhni agjentin.'; end if;
+  if a.id is null then raise exception 'Zgjidhni dyqanin.'; end if;
+  select * into d from sis_days where id = p_day_id and agent_id = a.id;
+  if d.id is null then raise exception 'Zgjidhni ID-në e këtij dyqani për të cilën bëhet pagesa.'; end if;
   if p_kind is null or p_kind not in ('hyrje', 'dalje') then raise exception 'Lloj pagese i pavlefshëm.'; end if;
   if p_amount is null or p_amount <= 0 then raise exception 'Shuma duhet të jetë më e madhe se zero.'; end if;
   if coalesce(trim(p_note), '') = '' then raise exception 'Shkruani përshkrimin e pagesës (p.sh. Qeraja).'; end if;
-  insert into ledger (store_id, user_id, agent_id, kind, method, currency, amount, note)
-  values (a.store_id, u.id, a.id, p_kind, 'cash', 'LEK',
+  insert into ledger (store_id, user_id, agent_id, day_id, kind, method, currency, amount, note)
+  values (d.store_id, u.id, a.id, d.id, p_kind, 'cash', 'LEK',
           case when p_kind = 'dalje' then -round(p_amount, 2) else round(p_amount, 2) end, trim(p_note))
   returning id into v_id;
-  perform _sis_log(u, 'payment', format('Pagesë %s %s LEK – %s (%s)', case when p_kind = 'hyrje' then '+' else '−' end,
-                   round(p_amount, 2), trim(p_note), coalesce(nullif(a.full_name, ''), a.username)),
-                   jsonb_build_object('ledger_id', v_id));
+  perform _sis_log(u, 'payment', format('Pagesë %s %s LEK – %s (ID %s)', case when p_kind = 'hyrje' then '+' else '−' end,
+                   round(p_amount, 2), trim(p_note), d.code), jsonb_build_object('ledger_id', v_id));
   return true;
 end $$;
 
@@ -1364,6 +1500,8 @@ begin
     insert into invoices select * from jsonb_populate_record(null::invoices, d -> 'row');
     insert into invoice_items select * from jsonb_populate_recordset(null::invoice_items, d -> 'items');
     insert into ledger select * from jsonb_populate_recordset(null::ledger, d -> 'ledger');
+  elsif l.action in ('delete_shift', 'delete_day', 'delete_all') then
+    perform _sis_restore(d -> 'snap');
   elsif l.action = 'reset_pazari' then
     update users set eco_reset_at = (d ->> 'old')::timestamptz where id = (d ->> 'id')::int;
   elsif l.action = 'eco_period' then
@@ -1379,6 +1517,15 @@ begin
   update office_log set undone = true where id = l.id;
   insert into office_log (user_id, action, label) values (u.id, 'undo', 'Zhbërë: ' || l.label);
   return l.label;
+end $$;
+
+-- Turnet e mbyllura para këtij versioni marrin ID-në e ditës së tyre
+do $$
+declare r record;
+begin
+  for r in select id, closed_at, closed_by_name, auto_closed from shifts where closed_at is not null and day_id is null order by opened_at, id loop
+    perform _sis_finish_shift(r.id, coalesce(r.closed_by_name, '—'), r.closed_at, r.auto_closed);
+  end loop;
 end $$;
 
 -- Arkivi u hoq nga Zyra: agjentët e arkivuar kthehen në listë (mbeten të çaktivizuar)
@@ -1409,6 +1556,7 @@ alter table office_log     enable row level security;
 alter table sis_meta       enable row level security;
 alter table saved_logins   enable row level security;
 alter table sis_settings   enable row level security;
+alter table sis_days       enable row level security;
 
 do $$
 declare f record; has_roles boolean := exists (select 1 from pg_roles where rolname = 'anon');

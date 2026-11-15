@@ -143,10 +143,12 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--blue
 .ag-stat b { font-size: 20px; font-variant-numeric: tabular-nums; color: #1e1b4b; }
 .ag-stat.main { background: var(--ac); border-left-color: #1e1b4b; }
 .ag-stat.main span, .ag-stat.main b { color: #fff; }
-.ag-tabs { display: flex; gap: 6px; padding: 12px 20px 0; flex-wrap: wrap; }
-.ag-tabs button { border: 1px solid #e2e8f0; background: #fff; color: #334155; padding: 8px 16px; border-radius: 10px; font-weight: 700; font-size: 14px; cursor: pointer;
-  display: flex; gap: 6px; align-items: center; }
-.ag-tabs button.active { background: var(--ac); border-color: var(--ac); color: #fff; }
+.ag-tabs { display: flex; gap: 6px; margin-left: 10px; flex-wrap: wrap; }
+.ag-tabs button { border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.1); color: #e0e7ff; padding: 8px 14px; border-radius: 10px;
+  font-weight: 700; font-size: 14px; cursor: pointer; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.ag-tabs button:hover { background: rgba(255, 255, 255, 0.2); }
+.ag-tabs button.active { background: #fff; border-color: #fff; color: #312e81; }
+.local-time { background: #eef2ff; border-radius: 10px; padding: 8px 10px; margin: 8px 0 0; font-size: 14px; }
 .ag-main { flex: 1; min-height: 0; padding: 12px 20px 16px; overflow: auto; }
 .ag-main:has(.sale) { overflow: hidden; }
 
@@ -252,32 +254,54 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--blue
 .filters .field { margin-bottom: 0; flex: 0 1 180px; }
 .filters .seg { margin-bottom: 0; }
 
-/* ---------- Ekrani i pezullimit: START NEW GAME TO PLAY ---------- */
-.suspended {
-  position: fixed; inset: 0; z-index: 1000;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 34px;
-  background: radial-gradient(circle at 50% 40%, color-mix(in srgb, var(--c2) 55%, #000), #05010d 70%);
-  color: #fff; overflow: hidden; user-select: none;
-}
-.machine { background: linear-gradient(180deg, #2a2a35, #121218); border: 6px solid var(--c1); border-radius: 26px; padding: 18px 22px 22px; box-shadow: 0 0 40px var(--c1), inset 0 0 30px rgba(0, 0, 0, 0.8); animation: glow 1.6s ease-in-out infinite alternate; position: relative; }
-.machine-top { text-align: center; font-weight: 900; font-size: 26px; letter-spacing: 8px; color: var(--c1); text-shadow: 0 0 12px var(--c1); margin-bottom: 12px; }
-.reels { display: flex; gap: 12px; position: relative; }
-.reel { width: 120px; height: 230px; background: linear-gradient(180deg, #ccc, #fff 30%, #fff 70%, #ccc); border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.6); }
-.reel .cell { font-size: 64px; height: 90px; line-height: 90px; }
-.reel .cell.small { font-size: 40px; height: 70px; line-height: 70px; opacity: 0.5; }
-.reel.spinning .cell { filter: blur(2.5px); animation: roll 0.08s linear infinite; }
-.reel.stopped { animation: bump 0.25s ease-out; }
-.payline { position: absolute; left: -10px; right: -10px; top: 50%; height: 4px; background: var(--c1); box-shadow: 0 0 10px var(--c1); opacity: 0.8; }
-.win { text-align: center; font-size: 30px; color: #ffd400; height: 36px; margin-top: 8px; opacity: 0; text-shadow: 0 0 14px #ffd400; }
-.win.show { opacity: 1; animation: blink 0.3s steps(2) infinite; }
-.neon { font-size: clamp(30px, 6vw, 72px); font-weight: 900; letter-spacing: 4px; text-align: center; margin: 0 16px; color: #fff; text-shadow: 0 0 6px #fff, 0 0 18px var(--c1), 0 0 36px var(--c1), 0 0 60px var(--c2); animation: flicker 2.4s infinite; }
-.lights { display: flex; gap: 22px; }
-.lights i { width: 16px; height: 16px; border-radius: 50%; background: var(--c1); box-shadow: 0 0 14px var(--c1); animation: blink 0.6s infinite alternate; }
-@keyframes roll { from { transform: translateY(-12px); } to { transform: translateY(12px); } }
-@keyframes bump { 0% { transform: translateY(8px); } 100% { transform: translateY(0); } }
-@keyframes blink { from { opacity: 1; } to { opacity: 0.15; } }
-@keyframes glow { from { box-shadow: 0 0 20px var(--c1), inset 0 0 30px #000; } to { box-shadow: 0 0 60px var(--c1), 0 0 100px var(--c2), inset 0 0 30px #000; } }
-@keyframes flicker { 0%, 18%, 22%, 62%, 64%, 100% { opacity: 1; } 20%, 63% { opacity: 0.4; } }
+/* ---------- Ekrani i pezullimit: PLAY RADIO FM 98.1 ---------- */
+.radio { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; user-select: none;
+  background: radial-gradient(circle at 50% 30%, #1f2937, #030712 70%); color: #fff; }
+.radio-card { width: 100%; max-width: 460px; text-align: center; background: linear-gradient(180deg, #111827, #0b1220); border: 1px solid #1f2937;
+  border-radius: 28px; padding: 28px 26px 34px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6); }
+.radio-top { display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; letter-spacing: 2px; color: #9ca3af; }
+.radio-live { color: #ef4444; }
+.radio-freq { font-size: 96px; font-weight: 900; line-height: 1; margin: 18px 0 4px; font-variant-numeric: tabular-nums; color: #f9fafb; text-shadow: 0 0 30px rgba(249, 115, 22, 0.45); }
+.radio-title { font-size: 24px; letter-spacing: 3px; margin: 0 0 20px; color: #f97316; }
+.radio-bars { display: flex; align-items: flex-end; justify-content: center; gap: 4px; height: 44px; margin-bottom: 22px; }
+.radio-bars i { width: 6px; height: 4px; border-radius: 2px; background: #374151; }
+.radio-play { width: 84px; height: 84px; border-radius: 50%; border: none; cursor: pointer; font-size: 34px; color: #fff; padding-left: 8px;
+  background: linear-gradient(135deg, #f97316, #ea580c); box-shadow: 0 10px 30px rgba(249, 115, 22, 0.4); }
+.radio-play:active { transform: scale(0.94); }
+.radio-error { margin: 24px 0 0; font-weight: 800; font-size: 15px; letter-spacing: 1px; line-height: 1.7; color: #fca5a5; animation: radio-flash 0.5s; }
+@keyframes radio-flash { from { opacity: 0.2; } }
+
+/* ---------- Zyra: Ekonomia (kutitë e ID-ve) ---------- */
+.nav-short { display: none; }
+.nav-icon { margin-right: 8px; }
+.side-actions { display: flex; flex-direction: column; gap: 8px; }
+.office-main { max-width: 860px; }
+.open-shift { background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 14px; padding: 12px 16px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 2px; }
+.open-shift small { color: var(--muted); }
+.calc-row { display: flex; gap: 10px; }
+.calc-res { margin-top: 14px; border-top: 2px solid var(--line); padding-top: 10px; }
+.kv { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+.kv.sub { padding-left: 14px; color: #475569; font-size: 14px; }
+.kv.total { border: none; background: var(--blue-d); color: #fff; border-radius: 10px; padding: 12px 14px; margin: 10px 0; font-size: 17px; }
+.id-box { background: #fff; border-radius: 16px; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1); margin-bottom: 14px; overflow: hidden; border: 1px solid #e2e8f0; }
+.id-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 14px 16px; background: var(--blue-d); color: #fff; }
+.id-code { display: block; font-weight: 900; font-size: 18px; letter-spacing: 0.5px; }
+.id-date { font-size: 13px; color: #bfdbfe; }
+.id-total { font-size: 20px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.turn-row { display: flex; align-items: center; gap: 8px; padding: 12px 8px 12px 16px; border-bottom: 1px solid var(--line); }
+.turn-stats { display: flex; gap: 14px; font-size: 13px; color: var(--muted); margin-top: 3px; }
+.turn-total { font-size: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.id-sum { padding: 8px 16px; font-size: 13px; color: var(--muted); background: #f8fafc; }
+.pay-row { display: flex; align-items: center; gap: 8px; padding: 9px 8px 9px 16px; border-top: 1px dashed var(--line); font-size: 14px; }
+.id-after { display: flex; justify-content: space-between; padding: 10px 16px; background: #f1f5f9; font-weight: 700; }
+.id-actions { display: flex; gap: 8px; padding: 12px; }
+.id-actions .btn { flex: 1; padding: 11px 6px; }
+.icon-btn.del { font-size: 17px; padding: 8px 10px; opacity: 0.65; }
+.icon-btn.del:hover { opacity: 1; }
+.danger-zone { border: 1px solid #fecaca; text-align: center; }
+.danger-zone .btn { margin-top: 6px; }
+.inv-row.static { cursor: default; }
+.plain { border: none; background: transparent; cursor: pointer; padding: 0; font-size: 15px; color: var(--text); }
 
 /* ---------- Ekranet e vogla ---------- */
 @media (max-width: 1000px) {
@@ -288,16 +312,38 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--blue
   .catalog { border-right: none; padding-right: 0; margin-right: 0; }
   .grid { max-height: 60vh; }
   .ag-stats { grid-template-columns: 1fr; }
-  .office-app { grid-template-columns: 1fr; }
-  .sidebar { position: static; height: auto; }
-  .sidebar nav { flex-direction: row; flex-wrap: wrap; }
-  .reel { width: 80px; height: 170px; }
-  .reel .cell { font-size: 44px; height: 70px; line-height: 70px; }
-  .reel .cell.small { font-size: 28px; height: 50px; line-height: 50px; }
 }
 
-/* Butoni "Zhbëj" te Zyra */
-.undo-btn { background: #fbbf24; color: #1e1b4b; margin-bottom: 8px; }
+/* ---------- Zyra në telefon: kokë e vogël lart, menyja poshtë ---------- */
+@media (max-width: 800px) {
+  .office-app { display: block; padding-bottom: 76px; }
+  .sidebar { position: sticky; top: 0; z-index: 50; height: auto; flex-direction: row; align-items: center; gap: 10px; padding: 10px 14px; }
+  .sidebar .brand { font-size: 20px; }
+  .sidebar .who { display: none; }
+  .side-actions { flex-direction: row; margin-left: auto; }
+  .side-actions .btn { padding: 8px 12px; margin: 0; }
+  .sidebar nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; flex-direction: row; gap: 0; background: var(--blue-d);
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.25); overflow: visible; }
+  .sidebar nav button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px; font-size: 11px; text-align: center; }
+  .nav-icon { margin: 0; font-size: 20px; }
+  .nav-full { display: none; }
+  .nav-short { display: inline; }
+  .office-main { padding: 14px 12px; }
+  h1 { font-size: 20px; margin-bottom: 12px; }
+  .card { padding: 14px; }
+  .agent-tabs { gap: 8px; }
+  .agent-tabs button { flex: 1; padding: 13px 8px; font-size: 15px; }
+  .calc-row { flex-direction: column; gap: 0; }
+  .agent-cards { grid-template-columns: 1fr; }
+  .table { font-size: 13px; }
+  .table th, .table td { padding: 7px 5px; }
+  .btn.small { padding: 6px 8px; margin-left: 2px; }
+  .toasts { left: 12px; right: 12px; bottom: 86px; }
+  .toast { max-width: none; }
+  .modal, .dialog { padding: 16px; }
+  input, select { font-size: 16px; }
+  .radio-freq { font-size: 72px; }
+}
 
 /* Hyrja e ruajtur */
 .saved-list { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
@@ -335,3 +381,6 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--blue
 .modal .quick { margin: -4px 0 12px; flex-wrap: wrap; }
 .modal .quick button { flex: none; padding: 6px 12px; }
 .top-gap { margin-top: 22px; }
+
+/* Butoni "Zhbëj" te Zyra */
+.undo-btn { background: #fbbf24; color: #1e1b4b; }

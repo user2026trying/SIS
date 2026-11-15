@@ -1,4 +1,4 @@
-// Krijimi i dokumenteve PDF: fatura dhe ekonomia mujore e një agjenti.
+// Krijimi i dokumenteve PDF: fatura dhe raporti i ekonomisë sipas ID-ve.
 import { jsPDF } from 'jspdf'
 import { autoTable } from 'jspdf-autotable'
 import { money, dateTime, dateOnly, LABELS } from './ui.jsx'
@@ -75,6 +75,7 @@ export function invoicePdf(inv) {
   const info = [
     ['Nr. i faturës:', inv.number],
     ['Data:', dateTime(inv.created_at)],
+    ['Ora lokale:', inv.local_time || ''],
     ['Dyqani:', inv.store_name],
     ['Agjenti:', inv.agent_name],
     ['Pagesa:', `${LABELS[inv.method]} – ${inv.currency}`],
@@ -115,44 +116,74 @@ export function invoicePdf(inv) {
   return doc
 }
 
-// ---------- Ekonomia e një agjenti për periudhën e tij ----------
-export function economyPdf(ec) {
+// ---------- Raporti i ekonomisë: nga një ID deri te një ID tjetër ----------
+export function economyPdf(c) {
   const doc = new jsPDF()
-  const a = ec.agent
-  let y = header(doc, 'EKONOMIA MUJORE', `${a.full_name || a.username} · ${dateOnly(ec.from)} - ${dateOnly(ec.to)}`)
-  if (ec.reset_at) {
-    doc.setFontSize(9)
-    doc.text(`Pazari u resetua më ${dateTime(ec.reset_at)}. Shifrat numërohen nga ai moment.`, 12, y)
-    y += 6
-  }
+  const w = doc.internal.pageSize.getWidth()
+  const a = c.agent
+  let y = header(doc, 'RAPORTI I EKONOMISË', a.store_name || a.full_name || a.username)
+
+  // Periudha sipas ID-ve
+  doc.setFillColor(238, 242, 255)
+  doc.roundedRect(12, y - 5, w - 24, 20, 2, 2, 'F')
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(11)
+  doc.text(`ID ${c.from.code}   ${dateOnly(c.from.day)}`, 18, y + 3)
+  doc.text(`ID ${c.to.code}   ${dateOnly(c.to.day)}`, w - 18, y + 3, { align: 'right' })
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(9)
+  doc.text('deri', w / 2, y + 3, { align: 'center' })
+  doc.text(`${c.dite} ditë pune (ID)`, w / 2, y + 10, { align: 'center' })
+  y += 24
+
   autoTable(doc, {
     ...tableStyle,
     startY: y,
-    head: [['Përmbledhja', 'LEK']],
+    head: [['Shitjet', '']],
     body: [
-      ['Pazari', money(ec.pazari)],
-      ['Pagesa +', money(ec.hyrje)],
-      ['Pagesa -', money(ec.dalje)],
-      ['BILANCI', money(ec.bilanci)],
+      ['Numri i faturave', String(c.fatura)],
+      ['Totali i produkteve të shitura', String(Number(c.artikuj))],
+      ['Mesatarja e pazarit ditor', money(c.mes_ditore, 'LEK')],
+      ['Mesatarja e çmimit të shitjes', money(c.mes_cmimi, 'LEK')],
     ],
     columnStyles: { 1: { halign: 'right' } },
-    didParseCell: (d) => {
-      if (d.section === 'body' && d.row.index === 3) d.cell.styles.fontStyle = 'bold'
-    },
   })
+  y = doc.lastAutoTable.finalY + 8
+
+  y = simpleTable(doc, y, 'Shpenzimet sipas përshkrimit', ['Përshkrimi', 'Herë', 'Shuma (LEK)'],
+    c.shpenzime.length ? c.shpenzime.map((x) => [x.note || '-', x.n, money(x.total)]) : [['Nuk ka shpenzime', '', money(0)]], [1, 2])
+  if (c.te_hyra.length) {
+    y = simpleTable(doc, y, 'Pagesat + sipas përshkrimit', ['Përshkrimi', 'Herë', 'Shuma (LEK)'],
+      c.te_hyra.map((x) => [x.note || '-', x.n, money(x.total)]), [1, 2])
+  }
+
+  if (y > doc.internal.pageSize.getHeight() - 60) {
+    doc.addPage()
+    y = 20
+  }
+  const rows = [['Totali i pazarit (para shpenzimeve)', money(c.pazari, 'LEK')]]
+  if (Number(c.hyrje)) rows.push(['Pagesat +', '+' + money(c.hyrje, 'LEK')])
+  rows.push(['Totali i shpenzimeve', '-' + money(c.dalje, 'LEK')])
+  rows.push(['TOTALI PAS SHPENZIMEVE', money(c.pas, 'LEK')])
   autoTable(doc, {
     ...tableStyle,
-    startY: doc.lastAutoTable.finalY + 6,
-    head: [['Statistikat', '']],
-    body: [
-      ['Fatura të gjeneruara', String(ec.fatura)],
-      ['Produkte të shitura', String(Number(ec.artikuj))],
-      ['Mesatarja ditore (LEK)', money(ec.mes_ditore)],
-      ['Mesatarja e çmimit (LEK)', money(ec.mes_cmimi)],
-    ],
+    startY: y,
+    head: [['Totalet', '']],
+    body: rows,
+    styles: { ...tableStyle.styles, fontSize: 11, cellPadding: 3 },
     columnStyles: { 1: { halign: 'right' } },
+    didParseCell: (d) => {
+      if (d.section === 'body' && d.row.index === rows.length - 1) {
+        d.cell.styles.fontStyle = 'bold'
+        d.cell.styles.fillColor = BLUE
+        d.cell.styles.textColor = 255
+        d.cell.styles.fontSize = 13
+      }
+    },
   })
-  simpleTable(doc, doc.lastAutoTable.finalY + 8, 'Pagesat', ['Data', 'Përshkrimi', 'Shuma (LEK)'],
-    ec.payments.map((p) => [dateOnly(p.created_at), p.note || '', (p.amount > 0 ? '+' : '') + money(p.amount)]), [2])
+  y = doc.lastAutoTable.finalY + 10
+
+  simpleTable(doc, y, 'Ditët sipas ID-së', ['ID', 'Data', 'Turne', 'Fatura', 'Produkte', 'Pazari', 'Shpenzime'],
+    c.days.map((d) => [d.code, dateOnly(d.day), d.emrat || d.turne, d.fatura, Number(d.artikuj), money(d.pazari), money(d.shpenzime)]), [3, 4, 5, 6])
   return doc
 }
