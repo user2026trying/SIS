@@ -384,3 +384,9 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--blue
 
 /* Butoni "Zhbëj" te Zyra */
 .undo-btn { background: #fbbf24; color: #1e1b4b; }
+
+/* Tiku i selektimit te kutitë e ID-ve */
+.id-head { cursor: pointer; }
+.tick { width: 26px; height: 26px; flex: none; padding: 0; accent-color: #22c55e; cursor: pointer; }
+.id-box.picked { border: 2px solid #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
+.sel-count { text-align: center; font-weight: 800; padding: 8px; margin-bottom: 10px; border-radius: 10px; background: #f0fdf4; color: #166534; }

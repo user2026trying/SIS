@@ -1273,17 +1273,19 @@ begin
         from sis_days d where d.agent_id = a.id order by d.seq desc limit 400) x), '[]'::jsonb));
 end $$;
 
--- LLOGARIT ID E SELEKTUARA: përmbledhja nga një ID deri te një ID tjetër (për PDF)
-create or replace function sis_economy_calc(p_token text, p_agent_id int, p_from_seq int, p_to_seq int) returns jsonb
+-- LLOGARIT ID E SELEKTUARA: përmbledhja e ID-ve të zgjedhura me tik (p_day_ids = [1, 2, 5 …])
+drop function if exists sis_economy_calc(text, int, int, int);
+create or replace function sis_economy_calc(p_token text, p_agent_id int, p_day_ids jsonb) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
-declare u users; a users; v_lo int := least(p_from_seq, p_to_seq); v_hi int := greatest(p_from_seq, p_to_seq);
-        v_days int[]; v_n int; v_fat int; v_art numeric; v_paz numeric; v_hyr numeric; v_dal numeric;
+declare u users; a users; v_days int[]; v_n int; v_fat int; v_art numeric; v_paz numeric; v_hyr numeric; v_dal numeric;
 begin
   u := _sis_auth(p_token, 'office');
   select * into a from users where id = p_agent_id and role = 'agent';
   if a.id is null then raise exception 'Agjenti nuk u gjet.'; end if;
-  select array_agg(id), count(*) into v_days, v_n from sis_days where agent_id = a.id and seq between v_lo and v_hi;
-  if v_n is null or v_n = 0 then raise exception 'Zgjidhni ID-të për llogaritje.'; end if;
+  -- vetëm ID-të e këtij dyqani
+  select array_agg(d.id), count(*) into v_days, v_n from sis_days d
+   where d.agent_id = a.id and d.id in (select x::int from jsonb_array_elements_text(coalesce(p_day_ids, '[]'::jsonb)) x);
+  if v_n is null or v_n = 0 then raise exception 'Selektoni të paktën një ID.'; end if;
   select count(*), coalesce(sum(i.total), 0),
          coalesce(sum((select sum(ii.qty) from invoice_items ii where ii.invoice_id = i.id)), 0)
     into v_fat, v_paz, v_art
@@ -1293,8 +1295,8 @@ begin
   return jsonb_build_object(
     'agent', jsonb_build_object('id', a.id, 'username', a.username, 'full_name', a.full_name,
               'store_name', (select name from stores where id = a.store_id)),
-    'from', (select jsonb_build_object('code', code, 'day', day) from sis_days where agent_id = a.id and seq >= v_lo order by seq limit 1),
-    'to',   (select jsonb_build_object('code', code, 'day', day) from sis_days where agent_id = a.id and seq <= v_hi order by seq desc limit 1),
+    'from', (select jsonb_build_object('code', code, 'day', day) from sis_days where id = any(v_days) order by seq limit 1),
+    'to',   (select jsonb_build_object('code', code, 'day', day) from sis_days where id = any(v_days) order by seq desc limit 1),
     'dite', v_n, 'fatura', v_fat, 'artikuj', v_art, 'pazari', v_paz,
     'mes_ditore', round(v_paz / v_n, 2),
     'mes_cmimi', case when v_art > 0 then round(v_paz / v_art, 2) else 0 end,
@@ -1313,7 +1315,8 @@ begin
           coalesce((select sum(ii.qty) from invoice_items ii join invoices i on i.id = ii.invoice_id join shifts sh on sh.id = i.shift_id
                      where sh.day_id = d.id and i.status = 'paguar'), 0) artikuj,
           coalesce((select sum(i.total) from invoices i join shifts sh on sh.id = i.shift_id where sh.day_id = d.id and i.status = 'paguar'), 0) pazari,
-          coalesce((select -sum(l.amount) from ledger l where l.day_id = d.id and l.kind = 'dalje'), 0) shpenzime
+          coalesce((select -sum(l.amount) from ledger l where l.day_id = d.id and l.kind = 'dalje'), 0) shpenzime,
+          coalesce((select sum(l.amount) from ledger l where l.day_id = d.id and l.kind = 'hyrje'), 0) hyrje
         from sis_days d where d.id = any(v_days)) x));
 end $$;
 
@@ -1432,6 +1435,18 @@ begin
            (not l.undone and l.action <> 'undo') as undoable
     from office_log l left join users a on a.id = l.user_id
     order by l.id desc limit 200) x), '[]'::jsonb);
+end $$;
+
+-- Pastron gjithë Historikun e veprimeve (kërkon kodin e fshirjes). Pas kësaj veprimet e vjetra nuk zhbëhen më.
+create or replace function sis_clear_log(p_token text, p_pin text) returns int
+language plpgsql security definer set search_path = public, extensions as $$
+declare u users; n int;
+begin
+  u := _sis_auth(p_token, 'office');
+  perform _sis_check_pin(p_pin);
+  delete from office_log;
+  get diagnostics n = row_count;
+  return n;
 end $$;
 
 -- Zhbën një veprim të Zyrës (p_id = null → veprimin e fundit)

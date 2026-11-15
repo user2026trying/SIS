@@ -16,6 +16,8 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
   const ec = loaded && loaded.agent.id === agentId ? loaded : null
   const [pay, setPay] = useState(null) // { dayId } kur është hapur dritarja e pagesës
   const [invDay, setInvDay] = useState(null) // ID-ja, faturat e së cilës po shihen
+  const [sel, setSel] = useState([]) // ID-të e selektuara me tik për llogaritje
+  const toggle = (id) => setSel((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]))
 
   // Fshirje me kodin e fshirjes; gjithmonë mund të zhbëhet me butonin "Zhbëj"
   const del = async (type, id, title, message, done) => {
@@ -37,7 +39,7 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
       <h1>Ekonomia mujore</h1>
       <div className="agent-tabs">
         {agents.map((a) => (
-          <button key={a.id} className={agentId === a.id ? 'active' : ''} onClick={() => setAgentId(a.id)}>
+          <button key={a.id} className={agentId === a.id ? 'active' : ''} onClick={() => { setAgentId(a.id); setSel([]) }}>
             📍 {a.full_name || a.username}
           </button>
         ))}
@@ -53,7 +55,7 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
             </div>
           )}
 
-          {ec.days.length > 0 && <Calc agentId={agentId} days={ec.days} />}
+          {ec.days.length > 0 && <Calc agentId={agentId} days={ec.days} sel={sel.filter((id) => ec.days.some((d) => d.id === id))} setSel={setSel} />}
 
           {!ec.days.length ? (
             <div className="card"><Empty>Ende nuk ka asnjë ID. ID-ja e parë krijohet kur mbyllet turni i parë.</Empty></div>
@@ -63,14 +65,15 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
             const art = d.turns.reduce((s, t) => s + Number(t.artikuj), 0)
             const pg = d.payments.reduce((s, p) => s + Number(p.amount), 0)
             return (
-              <div key={d.id} className="id-box">
-                <div className="id-head">
-                  <div>
+              <div key={d.id} className={`id-box ${sel.includes(d.id) ? 'picked' : ''}`}>
+                <label className="id-head">
+                  <input type="checkbox" className="tick" checked={sel.includes(d.id)} onChange={() => toggle(d.id)} />
+                  <div className="grow">
                     <span className="id-code">ID {d.code}</span>
                     <span className="id-date">{dateOnly(d.day)}</span>
                   </div>
                   <b className="id-total">{money(paz, 'LEK')}</b>
-                </div>
+                </label>
 
                 {d.turns.map((t) => (
                   <div key={t.shift_id} className="turn-row">
@@ -127,52 +130,50 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
 }
 
 // ---------------- LLOGARIT ID E SELEKTUARA ----------------
-function Calc({ agentId, days }) {
-  const sorted = [...days].sort((a, b) => a.seq - b.seq)
-  const [from, setFrom] = useState(null)
-  const [to, setTo] = useState(null)
+// ID-të zgjidhen me tik te kutitë. PDF nxirret vetëm kur shtypet butoni "NXIRR PDF".
+function Calc({ agentId, days, sel, setSel }) {
   const [res, setRes] = useState(null)
   const [busy, setBusy] = useState(false)
-  const fromSeq = from ?? sorted[0].seq
-  const toSeq = to ?? sorted[sorted.length - 1].seq
+  const key = [...sel].sort((a, b) => a - b).join(',')
+  const shown = res && res.key === key ? res.data : null // rezultati vlen vetëm për selektimin aktual
+  const all = sel.length === days.length
 
   const run = async () => {
+    if (!sel.length) return notify('Selektoni me tik të paktën një ID.', 'error')
     setBusy(true)
     try {
-      const c = await rpc('sis_economy_calc', { p_agent_id: agentId, p_from_seq: Number(fromSeq), p_to_seq: Number(toSeq) })
-      setRes(c)
-      savePdf(economyPdf(c), `Ekonomia-${c.from.code}_${c.to.code}.pdf`)
-      notify('Llogaritja u krye. PDF u shkarkua.')
+      setRes({ key, data: await rpc('sis_economy_calc', { p_agent_id: agentId, p_day_ids: sel }) })
     } catch (e) {
       notifyError(e)
     } finally {
       setBusy(false)
     }
   }
-  const opt = (d) => <option key={d.id} value={d.seq}>ID {d.code} · {dateOnly(d.day)}</option>
+  const pdf = () => savePdf(economyPdf(shown), `Ekonomia-${shown.agent.username}-${shown.dite}-ID.pdf`)
 
   return (
     <div className="card calc">
-      <h2>Llogarit sipas ID-ve</h2>
-      <div className="calc-row">
-        <Field label="Nga ID"><select value={fromSeq} onChange={(e) => { setFrom(e.target.value); setRes(null) }}>{sorted.map(opt)}</select></Field>
-        <Field label="Deri ID"><select value={toSeq} onChange={(e) => { setTo(e.target.value); setRes(null) }}>{sorted.map(opt)}</select></Field>
+      <div className="row between">
+        <h2 className="no-margin">Llogarit ID-të</h2>
+        <button className="btn ghost small" onClick={() => setSel(all ? [] : days.map((d) => d.id))}>{all ? 'Hiq të gjitha' : 'Selekto të gjitha'}</button>
       </div>
-      <button className="btn primary big full" disabled={busy} onClick={run}>{busy ? 'Duke llogaritur…' : 'LLOGARIT ID E SELEKTUARA'}</button>
+      <p className="muted small">Vendos tik ☑ te ID-të poshtë. Pagesat e tyre mblidhen bashkë.</p>
+      <div className="sel-count">{sel.length ? `${sel.length} ID të selektuara` : 'Asnjë ID e selektuar'}</div>
+      <button className="btn primary big full" disabled={busy || !sel.length} onClick={run}>{busy ? 'Duke llogaritur…' : 'LLOGARIT ID E SELEKTUARA'}</button>
 
-      {res && (
+      {shown && (
         <div className="calc-res">
-          <p className="center muted">ID {res.from.code} · {dateOnly(res.from.day)} deri ID {res.to.code} · {dateOnly(res.to.day)}</p>
-          <div className="kv"><span>Numri i faturave</span><b>{res.fatura}</b></div>
-          <div className="kv"><span>Produkte të shitura</span><b>{Number(res.artikuj)}</b></div>
-          <div className="kv"><span>Mesatarja e pazarit ditor</span><b>{money(res.mes_ditore)}</b></div>
-          <div className="kv"><span>Mesatarja e çmimit të shitjes</span><b>{money(res.mes_cmimi)}</b></div>
-          {res.shpenzime.map((x) => <div key={x.note} className="kv sub"><span>{x.note}</span><b className="red">−{money(x.total)}</b></div>)}
-          {res.te_hyra.map((x) => <div key={x.note} className="kv sub"><span>{x.note}</span><b className="green">+{money(x.total)}</b></div>)}
-          <div className="kv"><span>Totali para shpenzimeve</span><b>{money(res.pazari, 'LEK')}</b></div>
-          <div className="kv"><span>Totali i shpenzimeve</span><b className="red">−{money(res.dalje, 'LEK')}</b></div>
-          <div className="kv total"><span>Totali pas shpenzimeve</span><b>{money(res.pas, 'LEK')}</b></div>
-          <button className="btn ghost full" onClick={() => savePdf(economyPdf(res), `Ekonomia-${res.from.code}_${res.to.code}.pdf`)}>Shkarko përsëri PDF</button>
+          <p className="center muted">{shown.dite} ID: {shown.from.code} · {dateOnly(shown.from.day)}{shown.dite > 1 ? ` deri ${shown.to.code} · ${dateOnly(shown.to.day)}` : ''}</p>
+          <div className="kv"><span>Numri i faturave</span><b>{shown.fatura}</b></div>
+          <div className="kv"><span>Produkte të shitura</span><b>{Number(shown.artikuj)}</b></div>
+          <div className="kv"><span>Mesatarja e pazarit ditor</span><b>{money(shown.mes_ditore)}</b></div>
+          <div className="kv"><span>Mesatarja e çmimit të shitjes</span><b>{money(shown.mes_cmimi)}</b></div>
+          {shown.shpenzime.map((x) => <div key={x.note} className="kv sub"><span>{x.note}</span><b className="red">−{money(x.total)}</b></div>)}
+          {shown.te_hyra.map((x) => <div key={x.note} className="kv sub"><span>{x.note}</span><b className="green">+{money(x.total)}</b></div>)}
+          <div className="kv"><span>Totali para shpenzimeve</span><b>{money(shown.pazari, 'LEK')}</b></div>
+          <div className="kv"><span>Totali i shpenzimeve</span><b className="red">−{money(shown.dalje, 'LEK')}</b></div>
+          <div className="kv total"><span>Totali pas shpenzimeve</span><b>{money(shown.pas, 'LEK')}</b></div>
+          <button className="btn success big full" onClick={pdf}>NXIRR PDF</button>
         </div>
       )}
     </div>

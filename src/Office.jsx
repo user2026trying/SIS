@@ -440,10 +440,24 @@ function History({ onUndone }) {
       notifyError(e)
     }
   }
+  const clear = async () => {
+    const pin = await askPin('Pastro gjithë listën?', 'Fshihet i gjithë Historiku i veprimeve. Pas kësaj veprimet e vjetra NUK mund të zhbëhen më.')
+    if (!pin) return
+    try {
+      const n = await rpc('sis_clear_log', { p_pin: pin })
+      notify(`Lista u pastrua (${n} veprime).`)
+      reload()
+    } catch (e) {
+      notifyError(e)
+    }
+  }
   return (
     <>
-      <h1>Historiku i veprimeve</h1>
-      <p className="muted">Çdo veprim i Zyrës regjistrohet këtu dhe mund të zhbëhet: krijime, ndryshime, fshirje, arkivime, pagesa, anulime, mbyllje muaji, çaktivizime.</p>
+      <div className="row between wrap">
+        <h1 className="no-margin">Historiku i veprimeve</h1>
+        <button className="btn danger" disabled={!data?.length} onClick={clear}>Fshi të gjitha – pastro listën</button>
+      </div>
+      <p className="muted top-gap">Çdo veprim i Zyrës regjistrohet këtu dhe mund të zhbëhet: krijime, ndryshime, fshirje, arkivime, pagesa, anulime, mbyllje muaji, çaktivizime.</p>
       <div className="card">
         {loading && !data ? <div className="spinner" /> : !data?.length ? <Empty>Ende nuk ka veprime.</Empty> : (
           <table className="table">

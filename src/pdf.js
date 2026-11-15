@@ -133,7 +133,7 @@ export function economyPdf(c) {
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(9)
   doc.text('deri', w / 2, y + 3, { align: 'center' })
-  doc.text(`${c.dite} ditë pune (ID)`, w / 2, y + 10, { align: 'center' })
+  doc.text(`${c.dite} ID të selektuara`, w / 2, y + 10, { align: 'center' })
   y += 24
 
   autoTable(doc, {
@@ -183,7 +183,29 @@ export function economyPdf(c) {
   })
   y = doc.lastAutoTable.finalY + 10
 
-  simpleTable(doc, y, 'Ditët sipas ID-së', ['ID', 'Data', 'Turne', 'Fatura', 'Produkte', 'Pazari', 'Shpenzime'],
-    c.days.map((d) => [d.code, dateOnly(d.day), d.emrat || d.turne, d.fatura, Number(d.artikuj), money(d.pazari), money(d.shpenzime)]), [3, 4, 5, 6])
+  // Në fund: ID-të e selektuara një nga një dhe totali i tyre
+  if (y > doc.internal.pageSize.getHeight() - 40) {
+    doc.addPage()
+    y = 20
+  }
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(11)
+  doc.setTextColor(20)
+  doc.text(`ID-të e selektuara (${c.dite})`, 12, y)
+  const body = c.days.map((d) => [d.code, dateOnly(d.day), d.emrat || d.turne, d.fatura, Number(d.artikuj), money(d.pazari), money(d.shpenzime), money(Number(d.pazari) + Number(d.hyrje) - Number(d.shpenzime))])
+  body.push(['TOTALI', '', `${c.dite} ID`, c.fatura, Number(c.artikuj), money(c.pazari), money(c.dalje), money(c.pas)])
+  autoTable(doc, {
+    ...tableStyle,
+    startY: y + 3,
+    head: [['ID', 'Data', 'Turnet', 'Fatura', 'Produkte', 'Pazari', 'Shpenzime', 'Pas shpenz.']],
+    body,
+    columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right' }, 7: { halign: 'right' } },
+    didParseCell: (d) => {
+      if (d.section === 'body' && d.row.index === body.length - 1) {
+        d.cell.styles.fontStyle = 'bold'
+        d.cell.styles.fillColor = [226, 232, 240]
+      }
+    },
+  })
   return doc
 }
