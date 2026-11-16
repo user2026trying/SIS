@@ -1,6 +1,6 @@
 // Zyra – Ekonomia: një dyqan (agjent) në faqe. Çdo ditë ka një ID me 1–3 turne brenda saj.
 // E ndërtuar për telefon: kuti të mëdha, pa tabela të gjera.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { rpc } from './supabase.js'
 import { money, dateTime, dateOnly, notify, notifyError, askPin, Modal, Field, Empty, useLoad } from './ui.jsx'
 import { economyPdf, invoicePdf, savePdf } from './pdf.js'
@@ -16,6 +16,14 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
   const ec = loaded && loaded.agent.id === agentId ? loaded : null
   const [pay, setPay] = useState(null) // { dayId } kur është hapur dritarja e pagesës
   const [invDay, setInvDay] = useState(null) // ID-ja, faturat e së cilës po shihen
+  const [live, setLive] = useState(false) // dritarja LIVE e turnit të hapur
+
+  // LIVE: Ekonomia rifreskohet vetë çdo 10 sekonda (shitjet e turnit të hapur)
+  useEffect(() => {
+    const id = setInterval(reload, 10000)
+    return () => clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const [sel, setSel] = useState([]) // ID-të e selektuara me tik për llogaritje
   const toggle = (id) => setSel((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]))
 
@@ -48,11 +56,11 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
       {!ec ? <div className="spinner" /> : (
         <>
           {ec.open && (
-            <div className="open-shift">
-              <b>🟢 Turn i hapur tani</b>
+            <button className="open-shift" onClick={() => setLive(true)}>
+              <b><span className="live-dot" /> LIVE · Turn i hapur tani</b>
               <span>{ec.open.fatura} fatura · {Number(ec.open.artikuj)} produkte · <b>{money(ec.open.pazari, 'LEK')}</b></span>
-              <small>Merr ID kur të mbyllet turni.</small>
-            </div>
+              <small>Kliko për të parë faturat dhe produktet live, ose për të fshirë një faturë.</small>
+            </button>
           )}
 
           {ec.days.length > 0 && <Calc agentId={agentId} days={ec.days} sel={sel.filter((id) => ec.days.some((d) => d.id === id))} setSel={setSel} />}
@@ -122,7 +130,8 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
           </div>
 
           {pay && <PaymentModal agentId={agentId} storeName={name} days={ec.days} dayId={pay.dayId} onClose={() => setPay(null)} onSaved={() => { setPay(null); reload() }} />}
-          {invDay && <DayInvoices day={invDay} onClose={() => setInvDay(null)} onChanged={reload} />}
+          {invDay && <DayInvoices title={`Faturat – ID ${invDay.code}`} load={() => rpc('sis_day_invoices', { p_day_id: invDay.id })} onClose={() => setInvDay(null)} onChanged={reload} />}
+          {live && <DayInvoices live title={`LIVE – ${name}`} load={() => rpc('sis_open_invoices', { p_agent_id: agentId })} onClose={() => setLive(false)} onChanged={reload} />}
         </>
       )}
     </>
@@ -236,9 +245,18 @@ function PaymentModal({ agentId, storeName, days, dayId, onClose, onSaved }) {
 }
 
 // ---------------- Faturat e një ID-je ----------------
-function DayInvoices({ day, onClose, onChanged }) {
-  const { data, loading, reload } = useLoad(() => rpc('sis_day_invoices', { p_day_id: day.id }), [day.id])
+// Përdoret për faturat e një ID-je dhe për faturat LIVE të turnit të hapur
+function DayInvoices({ title, load, live, onClose, onChanged }) {
+  const { data, loading, reload } = useLoad(load, [title])
   const [open, setOpen] = useState(null)
+
+  // LIVE: lista rifreskohet vetë çdo 5 sekonda
+  useEffect(() => {
+    if (!live) return
+    const id = setInterval(reload, 5000)
+    return () => clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live])
 
   const show = async (id) => {
     try { setOpen(await rpc('sis_get_invoice', { p_id: id })) } catch (e) { notifyError(e) }
@@ -272,14 +290,21 @@ function DayInvoices({ day, onClose, onChanged }) {
     )
   }
   return (
-    <Modal title={`Faturat – ID ${day.code}`} onClose={onClose}>
-      {loading && !data ? <div className="spinner" /> : !data?.length ? <Empty>Nuk ka fatura.</Empty> : (
+    <Modal title={title} onClose={onClose}>
+      {live && data && (
+        <div className="live-sum">
+          <span><span className="live-dot" /> {data.length} fatura</span>
+          <b>{money(data.reduce((s, i) => s + Number(i.total), 0), 'LEK')}</b>
+        </div>
+      )}
+      {loading && !data ? <div className="spinner" /> : !data?.length ? <Empty>{live ? 'Ende nuk ka fatura në këtë turn.' : 'Nuk ka fatura.'}</Empty> : (
         <div className="inv-list">
           {data.map((i) => (
             <div key={i.id} className="inv-row static">
               <button className="grow left plain" onClick={() => show(i.id)}>
                 <b>{i.number}</b>
-                <div className="muted small">Turni {i.turn_no} · 🕒 {i.local_time || dateTime(i.created_at).slice(11)}</div>
+                <div className="muted small">{i.turn_no ? `Turni ${i.turn_no} · ` : ''}🕒 {i.local_time || dateTime(i.created_at).slice(11)}</div>
+                <div className="inv-items">{i.produkte}</div>
               </button>
               <b className="inv-amount">{money(i.total)}</b>
               <button className="icon-btn del" title="Fshi faturën" onClick={() => remove(i)}>🗑</button>

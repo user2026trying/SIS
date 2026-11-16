@@ -390,3 +390,11 @@ input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--blue
 .tick { width: 26px; height: 26px; flex: none; padding: 0; accent-color: #22c55e; cursor: pointer; }
 .id-box.picked { border: 2px solid #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
 .sel-count { text-align: center; font-weight: 800; padding: 8px; margin-bottom: 10px; border-radius: 10px; background: #f0fdf4; color: #166534; }
+
+/* LIVE: turni i hapur */
+button.open-shift { width: 100%; text-align: left; cursor: pointer; font-size: 15px; color: var(--text); }
+button.open-shift:hover { background: #d1fae5; }
+.live-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #16a34a; margin-right: 6px; animation: live-pulse 1.2s infinite; }
+@keyframes live-pulse { 0% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.6); } 100% { box-shadow: 0 0 0 9px rgba(22, 163, 74, 0); } }
+.live-sum { display: flex; justify-content: space-between; align-items: center; background: #ecfdf5; border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; font-size: 16px; }
+.inv-items { font-size: 13px; color: #334155; margin-top: 3px; }
