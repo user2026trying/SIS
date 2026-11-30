@@ -233,6 +233,13 @@ create table if not exists supplies (
   created_at  timestamptz not null default now()
 );
 create index if not exists supplies_supplier_day on supplies (supplier_id, day);
+-- v11: çdo lëvizje e furnitorit është furnizim (+ borxh), pagesë (− borxh) ose borxh fillestar
+alter table supplies add column if not exists kind text not null default 'furnizim';
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'supplies_kind_chk') then
+    alter table supplies add constraint supplies_kind_chk check (kind in ('furnizim', 'pagese', 'borxh'));
+  end if;
+end $$;
 insert into suppliers (name, sort) values ('Fatoni', 1), ('Malli i Fushë Kosovës', 2), ('Turqia', 3) on conflict (name) do nothing;
 
 -- ---------------------------------------------------------------------
@@ -1052,7 +1059,7 @@ begin
     select to_jsonb(x) into v_row from supplies x where id = p_id;
     if v_row is null then raise exception 'Furnizimi nuk u gjet.'; end if;
     delete from supplies where id = p_id;
-    perform _sis_log(u, 'delete_supply', format('Fshirje furnizimi: %s – %s EUR (%s)',
+    perform _sis_log(u, 'delete_supply', format('Fshirje ' || case v_row ->> 'kind' when 'pagese' then 'pagese' when 'borxh' then 'borxhi fillestar' else 'furnizimi' end || ': %s – %s EUR (%s)',
                      (select name from suppliers where id = (v_row ->> 'supplier_id')::int), v_row ->> 'amount',
                      to_char((v_row ->> 'day')::date, 'DD.MM.YYYY')), jsonb_build_object('row', v_row));
   elsif p_type = 'all' then
@@ -1595,7 +1602,8 @@ begin
     delete from supplies where id = (d ->> 'id')::int;
   elsif l.action = 'supply_edit' then
     update supplies set supplier_id = (d -> 'old' ->> 'supplier_id')::int, day = (d -> 'old' ->> 'day')::date,
-           amount = (d -> 'old' ->> 'amount')::numeric, note = d -> 'old' ->> 'note'
+           amount = (d -> 'old' ->> 'amount')::numeric, note = d -> 'old' ->> 'note',
+           kind = coalesce(d -> 'old' ->> 'kind', 'furnizim')
      where id = (d -> 'old' ->> 'id')::int;
   elsif l.action = 'delete_supply' then
     insert into supplies select * from jsonb_populate_record(null::supplies, d -> 'row');
@@ -1672,34 +1680,61 @@ language plpgsql security definer set search_path = public, extensions as $$
 declare u users;
 begin
   u := _sis_auth(p_token, 'office');
-  return coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name,
-            'total', coalesce((select sum(amount) from supplies x where x.supplier_id = s.id), 0),
-            'count', (select count(*) from supplies x where x.supplier_id = s.id),
-            'items', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'day', x.day, 'amount', x.amount, 'note', x.note)
-                        order by x.day desc, x.id desc) from supplies x where x.supplier_id = s.id), '[]'::jsonb))
-          order by s.sort, s.id) from suppliers s), '[]'::jsonb);
+  return coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name) || _sis_supplier_stats(s.id) order by s.sort, s.id)
+                   from suppliers s), '[]'::jsonb);
 end $$;
 
-create or replace function sis_supply_save(p_token text, p_id int, p_supplier_id int, p_day date, p_amount numeric, p_note text) returns int
+-- Gjendja e një furnitori: lëvizjet me borxhin pas secilës dhe statistika të thjeshta
+create or replace function _sis_supplier_stats(p_supplier int) returns jsonb
+language sql stable as $$
+  with m as (
+    select x.*, case when x.kind = 'pagese' then -x.amount else x.amount end as delta from supplies x where x.supplier_id = p_supplier
+  ), r as (
+    select m.*, sum(delta) over (order by day, id) as balance from m
+  ), fd as (select distinct day from m where kind = 'furnizim'),
+     pd as (select distinct day from m where kind = 'pagese')
+  select jsonb_build_object(
+    'borxhi', coalesce((select sum(delta) from m), 0),
+    'borxh_fillestar', coalesce((select sum(amount) from m where kind = 'borxh'), 0),
+    'tot_furnizim', coalesce((select sum(amount) from m where kind = 'furnizim'), 0),
+    'tot_pagese', coalesce((select sum(amount) from m where kind = 'pagese'), 0),
+    'n_furnizim', (select count(*) from m where kind = 'furnizim'),
+    'n_pagese', (select count(*) from m where kind = 'pagese'),
+    'cdo_furnizim', (select case when count(*) > 1 then round((max(day) - min(day))::numeric / (count(*) - 1), 1) end from fd),
+    'cdo_pagese', (select case when count(*) > 1 then round((max(day) - min(day))::numeric / (count(*) - 1), 1) end from pd),
+    'furnizim_fundit', (select max(day) from fd),
+    'pagese_fundit', (select max(day) from pd),
+    'datat_furnizim', coalesce((select jsonb_agg(jsonb_build_object('day', day, 'amount', t) order by day)
+                       from (select day, sum(amount) t from m where kind = 'furnizim' group by day) z), '[]'::jsonb),
+    'count', (select count(*) from m),
+    'items', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'day', day, 'kind', kind, 'amount', amount, 'note', note,
+                        'balance', balance) order by day desc, id desc)
+                       from r), '[]'::jsonb))
+$$;
+
+drop function if exists sis_supply_save(text, int, int, date, numeric, text);
+create or replace function sis_supply_save(p_token text, p_id int, p_supplier_id int, p_day date, p_amount numeric, p_note text, p_kind text default 'furnizim') returns int
 language plpgsql security definer set search_path = public, extensions as $$
-declare u users; v_id int; v_old jsonb; v_sup text;
+declare u users; v_id int; v_old jsonb; v_sup text; v_lbl text;
 begin
   u := _sis_auth(p_token, 'office');
   select name into v_sup from suppliers where id = p_supplier_id;
   if v_sup is null then raise exception 'Zgjidhni furnitorin.'; end if;
   if p_day is null then raise exception 'Shkruani datën e furnizimit.'; end if;
   if p_amount is null or p_amount <= 0 then raise exception 'Shuma duhet të jetë më e madhe se zero.'; end if;
+  if p_kind is null or p_kind not in ('furnizim', 'pagese', 'borxh') then raise exception 'Lloj i pavlefshëm.'; end if;
+  v_lbl := case p_kind when 'pagese' then 'Pagesë' when 'borxh' then 'Borxh fillestar' else 'Furnizim' end;
   if p_id is null then
-    insert into supplies (supplier_id, day, amount, note, created_by)
-    values (p_supplier_id, p_day, round(p_amount, 2), nullif(trim(coalesce(p_note, '')), ''), u.id) returning id into v_id;
-    perform _sis_log(u, 'supply_add', format('Furnizim i ri: %s – %s EUR (%s)', v_sup, round(p_amount, 2), to_char(p_day, 'DD.MM.YYYY')),
+    insert into supplies (supplier_id, day, amount, note, created_by, kind)
+    values (p_supplier_id, p_day, round(p_amount, 2), nullif(trim(coalesce(p_note, '')), ''), u.id, p_kind) returning id into v_id;
+    perform _sis_log(u, 'supply_add', format('%s: %s – %s EUR (%s)', v_lbl, v_sup, round(p_amount, 2), to_char(p_day, 'DD.MM.YYYY')),
                      jsonb_build_object('id', v_id));
   else
     select to_jsonb(x) into v_old from supplies x where id = p_id;
     if v_old is null then raise exception 'Furnizimi nuk u gjet.'; end if;
-    update supplies set supplier_id = p_supplier_id, day = p_day, amount = round(p_amount, 2),
+    update supplies set supplier_id = p_supplier_id, day = p_day, amount = round(p_amount, 2), kind = p_kind,
            note = nullif(trim(coalesce(p_note, '')), '') where id = p_id returning id into v_id;
-    perform _sis_log(u, 'supply_edit', format('Ndryshim furnizimi: %s – %s EUR (%s)', v_sup, round(p_amount, 2), to_char(p_day, 'DD.MM.YYYY')),
+    perform _sis_log(u, 'supply_edit', format('Ndryshim (%s): %s – %s EUR (%s)', lower(v_lbl), v_sup, round(p_amount, 2), to_char(p_day, 'DD.MM.YYYY')),
                      jsonb_build_object('old', v_old));
   end if;
   return v_id;

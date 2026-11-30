@@ -418,3 +418,22 @@ button.open-shift:hover { background: #d1fae5; }
 
 /* Njoftimet nuk bllokojnë klikimet poshtë tyre */
 .toasts { pointer-events: none; }
+
+/* Tasti Enter te agjenti */
+.enter-key { font-size: 12px; font-weight: 700; opacity: 0.8; border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 6px; padding: 2px 6px; margin-left: 8px; }
+
+/* Furnizimi: borxhi aktual (i kuq), furnizim + (i kuq), pagesë − (e gjelbër) */
+.debt-card { background: #fff; border: 2px solid #fecaca; border-radius: 16px; padding: 16px 18px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 4px; }
+.debt-card span { font-size: 14px; font-weight: 700; color: #991b1b; }
+.debt-card b { font-size: 34px; color: var(--red); font-variant-numeric: tabular-nums; }
+.red-dot { background: var(--red); animation-name: live-pulse-red; }
+@keyframes live-pulse-red { 0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.6); } 100% { box-shadow: 0 0 0 9px rgba(220, 38, 38, 0); } }
+.sup-actions { display: flex; gap: 10px; margin-bottom: 14px; }
+.sup-actions .btn { flex: 1; padding: 15px 8px; font-size: 17px; }
+.btn.sup-plus { background: #fef2f2; color: var(--red); border: 2px solid #fecaca; }
+.btn.sup-minus { background: #f0fdf4; color: var(--green); border: 2px solid #bbf7d0; }
+.date-row { display: flex; gap: 6px; }
+.date-row input { flex: 1; font-size: 18px; letter-spacing: 1px; }
+.date-row .btn { padding: 8px 12px; }
+.date-list { margin-top: 8px; }
+.sup-row .small { margin-top: 3px; }

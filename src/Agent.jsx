@@ -1,5 +1,5 @@
 // Ekrani i agjentit: shitja, faturat e turnit dhe mbyllja e turnit.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { rpc } from './supabase.js'
 import { money, dateTime, notify, notifyError, ask, Modal, Empty, useLoad } from './ui.jsx'
 
@@ -103,9 +103,12 @@ function Sale({ onSold }) {
     .filter((v) => v >= total && v > 0)
     .slice(0, 4)
 
+  const busyRef = useRef(false) // mbrojtje nga pagesa e dyfishtë (Enter + klikim)
   const pay = async () => {
+    if (busyRef.current) return
     if (!cart.length) return notify('Shporta është bosh.', 'error')
     if ((isNaN(receivedNum) || receivedNum < total)) return notify('Shuma e marrë është më e vogël se totali.', 'error')
+    busyRef.current = true
     setBusy(true)
     try {
       const inv = await rpc('sis_create_invoice', {
@@ -122,9 +125,27 @@ function Sale({ onSold }) {
     } catch (e) {
       notifyError(e)
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
+
+  // ENTER = PAGUAJ (përveç kur shkruhet te kërkimi ose kur është hapur një dritare)
+  const payRef = useRef(pay)
+  payRef.current = pay
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== 'Enter' || e.repeat) return
+      if (document.querySelector('.overlay')) return
+      const el = document.activeElement
+      if (el?.closest?.('.ag-search')) return
+      if (el?.classList?.contains('pay')) return // butoni PAGUAJ e kryen vetë
+      e.preventDefault()
+      payRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   return (
     <div className="sale">
@@ -211,7 +232,7 @@ function Sale({ onSold }) {
         <div className="row">
           <button className="btn ghost" disabled={!cart.length} onClick={async () => (await ask({ title: 'Pastro shportën?', confirm: 'Po, pastroje', danger: true })) && setCart([])}>Pastro</button>
           <button className="btn pay big grow" disabled={busy || !cart.length} onClick={pay}>
-            {busy ? 'Duke ruajtur…' : `PAGUAJ ${money(total, CUR)}`}
+            {busy ? 'Duke ruajtur…' : <>PAGUAJ {money(total, CUR)} <span className="enter-key">Enter ⏎</span></>}
           </button>
         </div>
       </aside>
@@ -224,7 +245,17 @@ function Sale({ onSold }) {
 function SaleDone({ inv, onClose }) {
   useEffect(() => {
     const id = setTimeout(onClose, 4000)
-    return () => clearTimeout(id)
+    // ENTER = Shitje e re
+    const onKey = (e) => {
+      if (e.key !== 'Enter' || e.repeat) return
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      clearTimeout(id)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [onClose])
   return (
     <div className="overlay" onMouseDown={onClose}>
@@ -235,7 +266,7 @@ function SaleDone({ inv, onClose }) {
         <div className="done-total">{money(inv.total, inv.currency)}</div>
         <p>Kusuri: <b>{money(inv.change_amount, inv.currency)}</b></p>
         <p className="local-time">🕒 Ora lokale e kompjuterit: <b>{inv.local_time || localTime()}</b></p>
-        <button className="btn pay big" onClick={onClose}>Shitje e re</button>
+        <button className="btn pay big" onClick={onClose}>Shitje e re <span className="enter-key">Enter ⏎</span></button>
       </div>
     </div>
   )
