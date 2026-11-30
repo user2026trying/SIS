@@ -3,12 +3,14 @@ import { useEffect, useState } from 'react'
 import { rpc } from './supabase.js'
 import { money, dateTime, notify, notifyError, ask, askPin, Modal, Field, Empty, useLoad } from './ui.jsx'
 import { Economy } from './OfficeFinance.jsx'
+import Supplies from './Supplies.jsx'
 
 // [çelësi, ikona, emri i plotë, emri i shkurtër për telefon]
 const MENU = [
   ['economy', '💰', 'Ekonomia mujore', 'Ekonomia'],
   ['agents', '👤', 'Agjentët', 'Agjentët'],
   ['products', '👕', 'Produktet', 'Produktet'],
+  ['supplies', '📦', 'Furnizimi', 'Furnizimi'],
   ['history', '↶', 'Historiku i veprimeve', 'Historiku'],
   ['settings', '⚙️', 'Cilësimet', 'Cilësimet'],
 ]
@@ -58,6 +60,7 @@ export default function Office({ user, onLogout }) {
       <main className="office-main" key={ver}>
         {page === 'agents' && <Agents {...props} onView={(id) => { setAgentId(id); setPage('economy') }} />}
         {page === 'products' && <Products {...props} />}
+        {page === 'supplies' && <Supplies />}
         {page === 'economy' && <Economy {...props} agentId={agentId} setAgentId={setAgentId} />}
         {page === 'history' && <History onUndone={refreshAll} />}
         {page === 'settings' && <Settings {...props} />}
@@ -174,6 +177,7 @@ function AgentForm({ agent, stores, onClose, onSaved }) {
 }
 
 // ---------------- PRODUKTET ----------------
+// Emrat mund të ndryshohen për të gjitha dyqanet ose vetëm për një dyqan.
 function Products(props) {
   const [tab, setTab] = useState('products')
   return (
@@ -187,13 +191,48 @@ function Products(props) {
   )
 }
 
+// Emrat e veçantë të një elementi sipas dyqanit: [{ store, name }]
+const storeNames = (base, kind, id) =>
+  (base.names || [])
+    .filter((n) => n.kind === kind && n.item_id === id)
+    .map((n) => ({ store: base.stores.find((s) => s.id === n.store_id)?.name || '?', store_id: n.store_id, name: n.name }))
+
+function NameCell({ base, kind, item }) {
+  const own = storeNames(base, kind, item.id)
+  return (
+    <td>
+      {item.name}
+      {own.map((o) => <div key={o.store_id} className="store-name">📍 {o.store}: <b>{o.name}</b></div>)}
+    </td>
+  )
+}
+
+// Zgjedhja: ku vlen ndryshimi
+function ScopePicker({ stores, scope, setScope }) {
+  return (
+    <div className="scope">
+      <span>Ku të ndryshohet?</span>
+      <div className="scope-opts">
+        <button type="button" className={scope === 'all' ? 'active' : ''} onClick={() => setScope('all')}>
+          {stores.length === 2 ? 'Të dy dyqanet' : 'Të gjitha dyqanet'}
+        </button>
+        {stores.map((st) => (
+          <button type="button" key={st.id} className={scope === st.id ? 'active' : ''} onClick={() => setScope(st.id)}>Vetëm {st.name}</button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function ProductList({ base, reload }) {
   const [edit, setEdit] = useState(null)
   const [search, setSearch] = useState('')
   const [cat, setCat] = useState('')
   const catName = (id) => base.categories.find((c) => c.id === id)?.name || '—'
+  const q = search.toLowerCase()
   const list = base.products
-    .filter((p) => !p.archived && (!cat || String(p.category_id) === cat) && p.name.toLowerCase().includes(search.toLowerCase()))
+    .filter((p) => !p.archived && (!cat || String(p.category_id) === cat)
+      && (p.name.toLowerCase().includes(q) || storeNames(base, 'product', p.id).some((o) => o.name.toLowerCase().includes(q))))
     .sort((a, b) => catName(a.category_id).localeCompare(catName(b.category_id)) || (a.price_lek || 0) - (b.price_lek || 0))
   return (
     <>
@@ -209,14 +248,15 @@ function ProductList({ base, reload }) {
           </select>
           <input placeholder="Kërko…" value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
-        <p className="muted small">{list.length} produkte</p>
+        <p className="muted small">{list.length} produkte · 📍 = emër i veçantë vetëm për atë dyqan</p>
         {!list.length ? <Empty>Nuk ka produkte aktive.</Empty> : (
           <table className="table">
             <thead><tr><th>Produkti</th><th>Kategoria</th><th className="num">Çmimi (LEK)</th><th className="right">Veprime</th></tr></thead>
             <tbody>
               {list.map((p) => (
                 <tr key={p.id}>
-                  <td>{p.name}</td><td>{catName(p.category_id)}</td>
+                  <NameCell base={base} kind="product" item={p} />
+                  <td>{catName(p.category_id)}</td>
                   <td className="num">{p.price_lek == null ? '—' : money(p.price_lek)}</td>
                   <td className="right nowrap">
                     <button className="btn small ghost" onClick={() => setEdit(p)}>Ndrysho</button>
@@ -228,25 +268,37 @@ function ProductList({ base, reload }) {
           </table>
         )}
       </div>
-      {edit && <ProductForm product={edit} categories={base.categories.filter((c) => !c.archived)} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload() }} />}
+      {edit && <ProductForm base={base} product={edit} categories={base.categories.filter((c) => !c.archived)} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload() }} />}
     </>
   )
 }
 
-function ProductForm({ product, categories, onClose, onSaved }) {
+function ProductForm({ base, product, categories, onClose, onSaved }) {
+  const [scope, setScope] = useState('all')
   const [f, setF] = useState({
     name: product.name || '',
     category_id: product.category_id || '',
     price_lek: product.price_lek ?? '',
     price_eur: product.price_eur ?? '',
   })
+  const own = storeNames(base, 'product', product.id)
+  const [storeName, setStoreName] = useState('')
+  const pickScope = (sc) => {
+    setScope(sc)
+    if (sc !== 'all') setStoreName(own.find((o) => o.store_id === sc)?.name || product.name)
+  }
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const n = (v) => (v === '' || v == null ? null : Number(String(v).replace(',', '.')))
   const save = async (e) => {
     e.preventDefault()
     try {
-      await rpc('sis_save_product', { p_id: product.id || null, p_name: f.name, p_category_id: f.category_id ? Number(f.category_id) : null, p_price_lek: n(f.price_lek), p_price_eur: n(f.price_eur) })
-      notify(product.id ? 'Produkti u përditësua.' : 'Produkti u shtua.')
+      if (scope === 'all') {
+        await rpc('sis_save_product', { p_id: product.id || null, p_name: f.name, p_category_id: f.category_id ? Number(f.category_id) : null, p_price_lek: n(f.price_lek), p_price_eur: n(f.price_eur) })
+        notify(product.id ? 'Produkti u përditësua për të gjitha dyqanet.' : 'Produkti u shtua.')
+      } else {
+        await rpc('sis_rename', { p_kind: 'product', p_id: product.id, p_store_id: scope, p_name: storeName })
+        notify(`Emri u ndryshua vetëm për ${base.stores.find((s) => s.id === scope)?.name}.`)
+      }
       onSaved()
     } catch (err) {
       notifyError(err)
@@ -255,14 +307,27 @@ function ProductForm({ product, categories, onClose, onSaved }) {
   return (
     <Modal title={product.id ? 'Ndrysho produktin' : 'Produkt i ri'} onClose={onClose}>
       <form onSubmit={save}>
-        <Field label="Emri i produktit"><input autoFocus value={f.name} onChange={set('name')} /></Field>
-        <Field label="Kategoria">
-          <select value={f.category_id} onChange={set('category_id')}>
-            <option value="">— Pa kategori —</option>
-            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-        </Field>
-        <Field label="Çmimi (LEK)"><input inputMode="decimal" value={f.price_lek} onChange={set('price_lek')} /></Field>
+        {product.id && <ScopePicker stores={base.stores} scope={scope} setScope={pickScope} />}
+        {scope === 'all' ? (
+          <>
+            <Field label="Emri i produktit"><input autoFocus value={f.name} onChange={set('name')} /></Field>
+            {product.id && own.length > 0 && <p className="muted small">Nëse ndryshon emrin këtu, emrat e veçantë të dyqaneve zëvendësohen me këtë emër.</p>}
+            <Field label="Kategoria">
+              <select value={f.category_id} onChange={set('category_id')}>
+                <option value="">— Pa kategori —</option>
+                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </Field>
+            <Field label="Çmimi (LEK)"><input inputMode="decimal" value={f.price_lek} onChange={set('price_lek')} /></Field>
+          </>
+        ) : (
+          <>
+            <Field label={`Emri vetëm për ${base.stores.find((s) => s.id === scope)?.name}`}>
+              <input autoFocus value={storeName} onChange={(e) => setStoreName(e.target.value)} />
+            </Field>
+            <p className="muted small">Dyqanet e tjera e mbajnë emrin «{product.name}». Kategoria dhe çmimi ndryshohen vetëm te «{base.stores.length === 2 ? 'Të dy dyqanet' : 'Të gjitha dyqanet'}». Faturat e vjetra nuk ndryshojnë.</p>
+          </>
+        )}
         <div className="row end"><button type="button" className="btn ghost" onClick={onClose}>Anulo</button><button className="btn primary">Ruaj</button></div>
       </form>
     </Modal>
@@ -271,23 +336,13 @@ function ProductForm({ product, categories, onClose, onSaved }) {
 
 // ---------------- KATEGORITË ----------------
 function Categories({ base, reload }) {
+  const [edit, setEdit] = useState(null)
   const list = base.categories.filter((c) => !c.archived)
-  const edit = async (c) => {
-    const name = await ask({ title: c ? 'Ndrysho kategorinë' : 'Kategori e re', message: c ? `Emri aktual: ${c.name}` : '', input: 'Emri i kategorisë', confirm: 'Ruaj' })
-    if (!name) return
-    try {
-      await rpc('sis_save_category', { p_id: c?.id || null, p_name: name })
-      notify('Kategoria u ruajt.')
-      reload()
-    } catch (e) {
-      notifyError(e)
-    }
-  }
   return (
     <>
       <div className="row between">
         <h1>Kategoritë</h1>
-        <button className="btn primary" onClick={() => edit(null)}>+ Kategori e re</button>
+        <button className="btn primary" onClick={() => setEdit({})}>+ Kategori e re</button>
       </div>
       <div className="card">
         {!list.length ? <Empty>Nuk ka kategori.</Empty> : (
@@ -296,9 +351,10 @@ function Categories({ base, reload }) {
             <tbody>
               {list.map((c) => (
                 <tr key={c.id}>
-                  <td>{c.name}</td><td className="num">{c.product_count}</td>
+                  <NameCell base={base} kind="category" item={c} />
+                  <td className="num">{c.product_count}</td>
                   <td className="right nowrap">
-                    <button className="btn small ghost" onClick={() => edit(c)}>Ndrysho</button>
+                    <button className="btn small ghost" onClick={() => setEdit(c)}>Ndrysho</button>
                     <DeleteBtn type="category" item={c} reload={reload} />
                   </td>
                 </tr>
@@ -307,7 +363,46 @@ function Categories({ base, reload }) {
           </table>
         )}
       </div>
+      {edit && <CategoryForm base={base} category={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload() }} />}
     </>
+  )
+}
+
+function CategoryForm({ base, category, onClose, onSaved }) {
+  const [scope, setScope] = useState('all')
+  const own = storeNames(base, 'category', category.id)
+  const [name, setName] = useState(category.name || '')
+  const pickScope = (sc) => {
+    setScope(sc)
+    setName(sc === 'all' ? category.name : own.find((o) => o.store_id === sc)?.name || category.name)
+  }
+  const save = async (e) => {
+    e.preventDefault()
+    try {
+      if (scope === 'all') {
+        await rpc('sis_save_category', { p_id: category.id || null, p_name: name })
+        notify(category.id ? 'Kategoria u ndryshua për të gjitha dyqanet.' : 'Kategoria u shtua.')
+      } else {
+        await rpc('sis_rename', { p_kind: 'category', p_id: category.id, p_store_id: scope, p_name: name })
+        notify(`Kategoria u ndryshua vetëm për ${base.stores.find((s) => s.id === scope)?.name}.`)
+      }
+      onSaved()
+    } catch (err) {
+      notifyError(err)
+    }
+  }
+  return (
+    <Modal title={category.id ? 'Ndrysho kategorinë' : 'Kategori e re'} onClose={onClose}>
+      <form onSubmit={save}>
+        {category.id && <ScopePicker stores={base.stores} scope={scope} setScope={pickScope} />}
+        <Field label={scope === 'all' ? 'Emri i kategorisë' : `Emri vetëm për ${base.stores.find((s) => s.id === scope)?.name}`}>
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        {category.id && scope === 'all' && own.length > 0 && <p className="muted small">Emrat e veçantë të dyqaneve zëvendësohen me këtë emër.</p>}
+        {scope !== 'all' && <p className="muted small">Dyqanet e tjera e mbajnë emrin «{category.name}».</p>}
+        <div className="row end"><button type="button" className="btn ghost" onClick={onClose}>Anulo</button><button className="btn primary">Ruaj</button></div>
+      </form>
+    </Modal>
   )
 }
 

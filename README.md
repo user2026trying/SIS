@@ -16,7 +16,8 @@ SIS/
 │   ├── Suspended.jsx     ← ekrani "START NEW GAME TO PLAY"
 │   ├── Agent.jsx         ← shitja, shporta, faturat e turnit, mbyllja e turnit
 │   ├── Office.jsx        ← Zyra: agjentët, produktet, historiku, cilësimet
-│   ├── OfficeFinance.jsx ← Zyra: faqja e një agjenti dhe Ekonomia mujore
+│   ├── OfficeFinance.jsx ← Zyra: Ekonomia mujore
+│   ├── Supplies.jsx      ← Zyra: Furnizimi
 │   ├── pdf.js            ← të gjitha PDF-të
 │   └── styles.css        ← stili i vetëm
 ├── .env.example          ← modeli për lidhjen me Supabase
@@ -47,6 +48,9 @@ SIS/
 - **Zyra** (telefon): Ekonomia mujore – çdo ditë ka një ID (p.sh. 001-5Maji) me 1–3 turne brenda saj;
   pagesat + / − lidhen me një ID; "LLOGARIT ID E SELEKTUARA" nxjerr raportin PDF nga një ID te tjetra.
   Çdo fshirje kërkon kodin e fshirjes dhe mund të kthehet me "Zhbëj".
+- **Furnizimi** (Zyra): faturat e furnizimit në EUR për Fatoni, Malli i Fushë Kosovës dhe Turqia,
+  secili me listën dhe totalin e vet. Nuk prek shitjet, Ekonominë apo agjentët.
+- **Emrat sipas dyqanit**: te Produktet / Kategoritë → Ndrysho → "Të dy dyqanet" ose "Vetëm <dyqani>".
 - **ÇAKTIVO AGJENTIN**: bllokon agjentin menjëherë në server; çdo skedë e hapur kalon
   brenda pak sekondash te faqja **PLAY RADIO FM 98.1**. Rifreskimi ose hyrja e re
   nuk e zhbllokojnë. **AKTIVO AGJENTIN** e lejon përsëri të hyjë.

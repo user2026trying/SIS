@@ -398,3 +398,23 @@ button.open-shift:hover { background: #d1fae5; }
 @keyframes live-pulse { 0% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.6); } 100% { box-shadow: 0 0 0 9px rgba(22, 163, 74, 0); } }
 .live-sum { display: flex; justify-content: space-between; align-items: center; background: #ecfdf5; border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; font-size: 16px; }
 .inv-items { font-size: 13px; color: #334155; margin-top: 3px; }
+
+/* Emrat sipas dyqanit */
+.store-name { font-size: 12px; color: #4338ca; margin-top: 2px; }
+.scope { background: #f8fafc; border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-bottom: 14px; }
+.scope > span { display: block; font-size: 13px; font-weight: 700; color: var(--muted); margin-bottom: 8px; }
+.scope-opts { display: flex; gap: 6px; flex-wrap: wrap; }
+.scope-opts button { flex: 1; min-width: 120px; border: 2px solid #cbd5e1; background: #fff; border-radius: 10px; padding: 10px 8px; font-weight: 700; cursor: pointer; font-size: 14px; color: var(--text); }
+.scope-opts button.active { border-color: var(--blue); background: #eff6ff; color: var(--blue); }
+
+/* Furnizimi */
+.sup-total { background: var(--blue-d); color: #fff; border-radius: 16px; padding: 18px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 4px; }
+.sup-total span { font-size: 14px; color: #bfdbfe; font-weight: 600; }
+.sup-total b { font-size: 30px; font-variant-numeric: tabular-nums; }
+.sup-total small { color: #bfdbfe; }
+.sup-list { display: flex; flex-direction: column; }
+.sup-row { display: flex; align-items: center; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.sup-amount { font-size: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Njoftimet nuk bllokojnë klikimet poshtë tyre */
+.toasts { pointer-events: none; }

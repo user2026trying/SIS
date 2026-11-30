@@ -205,6 +205,37 @@ create table if not exists sis_meta (
 );
 
 -- ---------------------------------------------------------------------
+-- v10: EMRAT SIPAS DYQANIT dhe FURNIZIMI
+-- ---------------------------------------------------------------------
+-- Emër i veçantë i një produkti ose kategorie vetëm për një dyqan.
+-- Nëse nuk ka rresht këtu, dyqani përdor emrin e përbashkët.
+create table if not exists store_names (
+  kind     text not null check (kind in ('product', 'category')),
+  item_id  int  not null,
+  store_id int  not null references stores(id) on delete cascade,
+  name     text not null,
+  primary key (kind, item_id, store_id)
+);
+
+-- Furnizimi: krejt i ndarë nga shitjet, Ekonomia dhe agjentët (vetëm Zyra)
+create table if not exists suppliers (
+  id   serial primary key,
+  name text not null unique,
+  sort int  not null default 0
+);
+create table if not exists supplies (
+  id          serial primary key,
+  supplier_id int not null references suppliers(id),
+  day         date not null,
+  amount      numeric(12,2) not null check (amount > 0),
+  note        text,
+  created_by  int references users(id) on delete set null,
+  created_at  timestamptz not null default now()
+);
+create index if not exists supplies_supplier_day on supplies (supplier_id, day);
+insert into suppliers (name, sort) values ('Fatoni', 1), ('Malli i Fushë Kosovës', 2), ('Turqia', 3) on conflict (name) do nothing;
+
+-- ---------------------------------------------------------------------
 -- TË DHËNAT FILLESTARE
 -- ---------------------------------------------------------------------
 insert into stores (name, code) values ('5 Maji', '5M') on conflict do nothing;
@@ -560,11 +591,14 @@ declare u users;
 begin
   u := _sis_auth(p_token);
   return jsonb_build_object(
-    'categories', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name) order by id)
-                            from categories where not archived), '[]'::jsonb),
-    'products', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'category_id', category_id,
-                            'price_lek', price_lek, 'price_eur', price_eur) order by price_lek nulls last, name)
-                          from products where not archived), '[]'::jsonb));
+    'categories', coalesce((select jsonb_agg(jsonb_build_object('id', c.id,
+                      'name', coalesce(n.name, c.name)) order by c.id)
+                    from categories c left join store_names n on n.kind = 'category' and n.item_id = c.id and n.store_id = u.store_id
+                    where not c.archived), '[]'::jsonb),
+    'products', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', coalesce(n.name, p.name), 'category_id', p.category_id,
+                      'price_lek', p.price_lek, 'price_eur', p.price_eur) order by p.price_lek nulls last, coalesce(n.name, p.name))
+                    from products p left join store_names n on n.kind = 'product' and n.item_id = p.id and n.store_id = u.store_id
+                    where not p.archived), '[]'::jsonb));
 end $$;
 
 -- ---------------------------------------------------------------------
@@ -590,6 +624,7 @@ begin
     if v_qty is null or v_qty <= 0 or v_qty > 100000 then raise exception 'Sasi e pavlefshme.'; end if;
     select * into p from products where id = (it ->> 'product_id')::int and not archived;
     if p.id is null then raise exception 'Një produkt nuk ekziston më ose është arkivuar. Rifreskoni faqen.'; end if;
+    p.name := coalesce((select name from store_names where kind = 'product' and item_id = p.id and store_id = u.store_id), p.name);
     v_price := case when p_currency = 'LEK' then p.price_lek else p.price_eur end;
     if v_price is null then raise exception 'Produkti "%" nuk ka çmim në %.', p.name, p_currency; end if;
     v_line := round(v_price * v_qty, 2);
@@ -719,7 +754,9 @@ begin
         'product_count', (select count(*) from products p where p.category_id = c.id)) order by c.name) from categories c), '[]'::jsonb),
     'products', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'category_id', p.category_id,
         'price_lek', p.price_lek, 'price_eur', p.price_eur, 'archived', p.archived,
-        'sold', exists (select 1 from invoice_items ii where ii.product_id = p.id)) order by p.name) from products p), '[]'::jsonb));
+        'sold', exists (select 1 from invoice_items ii where ii.product_id = p.id)) order by p.name) from products p), '[]'::jsonb),
+    'names', coalesce((select jsonb_agg(jsonb_build_object('kind', n.kind, 'item_id', n.item_id, 'store_id', n.store_id, 'name', n.name))
+        from store_names n), '[]'::jsonb));
 end $$;
 
 create or replace function sis_dashboard(p_token text) returns jsonb
@@ -810,7 +847,7 @@ end $$;
 -- ---------------------------------------------------------------------
 create or replace function sis_save_category(p_token text, p_id int, p_name text) returns int
 language plpgsql security definer set search_path = public, extensions as $$
-declare u users; v_id int; v_old jsonb;
+declare u users; v_id int; v_old jsonb; v_names jsonb;
 begin
   u := _sis_auth(p_token, 'office');
   if coalesce(trim(p_name), '') = '' then raise exception 'Shkruani emrin e kategorisë.'; end if;
@@ -820,15 +857,18 @@ begin
   else
     select to_jsonb(c) into v_old from categories c where id = p_id;
     if v_old is null then raise exception 'Kategoria nuk u gjet.'; end if;
+    select coalesce(jsonb_agg(to_jsonb(n)), '[]'::jsonb) into v_names from store_names n where kind = 'category' and item_id = p_id;
     update categories set name = trim(p_name) where id = p_id returning id into v_id;
-    perform _sis_log(u, 'edit_category', 'Ndryshim kategorie: ' || trim(p_name), jsonb_build_object('old', v_old));
+    delete from store_names where kind = 'category' and item_id = p_id;   -- emri i ri vlen për të gjitha dyqanet
+    perform _sis_log(u, 'edit_category', 'Ndryshim kategorie (të gjitha dyqanet): ' || trim(p_name),
+                     jsonb_build_object('old', v_old, 'old_names', v_names));
   end if;
   return v_id;
 end $$;
 
 create or replace function sis_save_product(p_token text, p_id int, p_name text, p_category_id int, p_price_lek numeric, p_price_eur numeric)
 returns int language plpgsql security definer set search_path = public, extensions as $$
-declare u users; v_id int; v_old jsonb;
+declare u users; v_id int; v_old jsonb; v_names jsonb;
 begin
   u := _sis_auth(p_token, 'office');
   if coalesce(trim(p_name), '') = '' then raise exception 'Shkruani emrin e produktit.'; end if;
@@ -844,9 +884,15 @@ begin
   else
     select to_jsonb(p) into v_old from products p where id = p_id;
     if v_old is null then raise exception 'Produkti nuk u gjet.'; end if;
+    v_names := '[]'::jsonb;
+    if trim(p_name) is distinct from v_old ->> 'name' then   -- emri i ri vlen për të gjitha dyqanet
+      select coalesce(jsonb_agg(to_jsonb(n)), '[]'::jsonb) into v_names from store_names n where kind = 'product' and item_id = p_id;
+      delete from store_names where kind = 'product' and item_id = p_id;
+    end if;
     update products set name = trim(p_name), category_id = p_category_id, price_lek = p_price_lek, price_eur = p_price_eur
      where id = p_id returning id into v_id;
-    perform _sis_log(u, 'edit_product', 'Ndryshim produkti: ' || trim(p_name), jsonb_build_object('old', v_old));
+    perform _sis_log(u, 'edit_product', 'Ndryshim produkti (të gjitha dyqanet): ' || trim(p_name),
+                     jsonb_build_object('old', v_old, 'old_names', v_names));
   end if;
   return v_id;
 end $$;
@@ -1002,6 +1048,13 @@ begin
     if v_name is null then raise exception 'ID-ja nuk u gjet.'; end if;
     v_snap := _sis_wipe(null, p_id, null);
     perform _sis_log(u, 'delete_day', 'Fshirje e ID ' || v_name || ' (turnet, faturat, pagesat)', jsonb_build_object('snap', v_snap));
+  elsif p_type = 'supply' then
+    select to_jsonb(x) into v_row from supplies x where id = p_id;
+    if v_row is null then raise exception 'Furnizimi nuk u gjet.'; end if;
+    delete from supplies where id = p_id;
+    perform _sis_log(u, 'delete_supply', format('Fshirje furnizimi: %s – %s EUR (%s)',
+                     (select name from suppliers where id = (v_row ->> 'supplier_id')::int), v_row ->> 'amount',
+                     to_char((v_row ->> 'day')::date, 'DD.MM.YYYY')), jsonb_build_object('row', v_row));
   elsif p_type = 'all' then
     select coalesce(nullif(full_name, ''), username) into v_name from users where id = p_id and role = 'agent';
     if v_name is null then raise exception 'Agjenti nuk u gjet.'; end if;
@@ -1500,6 +1553,8 @@ begin
     delete from categories where id = (d ->> 'id')::int;
   elsif l.action = 'edit_category' then
     update categories set name = d -> 'old' ->> 'name' where id = (d -> 'old' ->> 'id')::int;
+    insert into store_names select * from jsonb_populate_recordset(null::store_names, coalesce(d -> 'old_names', '[]'::jsonb))
+    on conflict (kind, item_id, store_id) do update set name = excluded.name;
   elsif l.action = 'delete_category' then
     insert into categories select * from jsonb_populate_record(null::categories, d -> 'row');
     update products set category_id = (d -> 'row' ->> 'id')::int
@@ -1511,6 +1566,8 @@ begin
     update products set name = r ->> 'name', category_id = (r ->> 'category_id')::int,
            price_lek = (r ->> 'price_lek')::numeric, price_eur = (r ->> 'price_eur')::numeric
      where id = (r ->> 'id')::int;
+    insert into store_names select * from jsonb_populate_recordset(null::store_names, coalesce(d -> 'old_names', '[]'::jsonb))
+    on conflict (kind, item_id, store_id) do update set name = excluded.name;
   elsif l.action = 'delete_product' then
     insert into products select * from jsonb_populate_record(null::products, d -> 'row');
     update invoice_items set product_id = (d -> 'row' ->> 'id')::int
@@ -1529,6 +1586,19 @@ begin
     insert into invoices select * from jsonb_populate_record(null::invoices, d -> 'row');
     insert into invoice_items select * from jsonb_populate_recordset(null::invoice_items, d -> 'items');
     insert into ledger select * from jsonb_populate_recordset(null::ledger, d -> 'ledger');
+  elsif l.action = 'rename' then
+    delete from store_names where kind = d ->> 'kind' and item_id = (d ->> 'id')::int and store_id = (d ->> 'store_id')::int;
+    if d ->> 'old' is not null then
+      insert into store_names (kind, item_id, store_id, name) values (d ->> 'kind', (d ->> 'id')::int, (d ->> 'store_id')::int, d ->> 'old');
+    end if;
+  elsif l.action = 'supply_add' then
+    delete from supplies where id = (d ->> 'id')::int;
+  elsif l.action = 'supply_edit' then
+    update supplies set supplier_id = (d -> 'old' ->> 'supplier_id')::int, day = (d -> 'old' ->> 'day')::date,
+           amount = (d -> 'old' ->> 'amount')::numeric, note = d -> 'old' ->> 'note'
+     where id = (d -> 'old' ->> 'id')::int;
+  elsif l.action = 'delete_supply' then
+    insert into supplies select * from jsonb_populate_record(null::supplies, d -> 'row');
   elsif l.action in ('delete_shift', 'delete_day', 'delete_all') then
     perform _sis_restore(d -> 'snap');
   elsif l.action = 'reset_pazari' then
@@ -1568,6 +1638,74 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+-- v10: EMRI I NJË PRODUKTI / KATEGORIE VETËM PËR NJË DYQAN
+-- ---------------------------------------------------------------------
+create or replace function sis_rename(p_token text, p_kind text, p_id int, p_store_id int, p_name text) returns boolean
+language plpgsql security definer set search_path = public, extensions as $$
+declare u users; v_base text; v_old text; v_store text; v_name text := trim(coalesce(p_name, ''));
+begin
+  u := _sis_auth(p_token, 'office');
+  if p_kind = 'product' then select name into v_base from products where id = p_id;
+  elsif p_kind = 'category' then select name into v_base from categories where id = p_id;
+  else raise exception 'Lloj i pavlefshëm.'; end if;
+  if v_base is null then raise exception 'Nuk u gjet.'; end if;
+  select name into v_store from stores where id = p_store_id;
+  if v_store is null then raise exception 'Zgjidhni dyqanin.'; end if;
+  if v_name = '' then raise exception 'Shkruani emrin.'; end if;
+  select name into v_old from store_names where kind = p_kind and item_id = p_id and store_id = p_store_id;
+  if v_name = v_base then
+    delete from store_names where kind = p_kind and item_id = p_id and store_id = p_store_id;  -- kthehet te emri i përbashkët
+  else
+    insert into store_names (kind, item_id, store_id, name) values (p_kind, p_id, p_store_id, v_name)
+    on conflict (kind, item_id, store_id) do update set name = excluded.name;
+  end if;
+  perform _sis_log(u, 'rename', format('Emër i ri vetëm për %s: %s → %s', v_store, coalesce(v_old, v_base), v_name),
+                   jsonb_build_object('kind', p_kind, 'id', p_id, 'store_id', p_store_id, 'old', v_old));
+  return true;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- v10: FURNIZIMI (vetëm Zyra; nuk prek shitjet, Ekonominë apo agjentët)
+-- ---------------------------------------------------------------------
+create or replace function sis_supplies(p_token text) returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+declare u users;
+begin
+  u := _sis_auth(p_token, 'office');
+  return coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name,
+            'total', coalesce((select sum(amount) from supplies x where x.supplier_id = s.id), 0),
+            'count', (select count(*) from supplies x where x.supplier_id = s.id),
+            'items', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'day', x.day, 'amount', x.amount, 'note', x.note)
+                        order by x.day desc, x.id desc) from supplies x where x.supplier_id = s.id), '[]'::jsonb))
+          order by s.sort, s.id) from suppliers s), '[]'::jsonb);
+end $$;
+
+create or replace function sis_supply_save(p_token text, p_id int, p_supplier_id int, p_day date, p_amount numeric, p_note text) returns int
+language plpgsql security definer set search_path = public, extensions as $$
+declare u users; v_id int; v_old jsonb; v_sup text;
+begin
+  u := _sis_auth(p_token, 'office');
+  select name into v_sup from suppliers where id = p_supplier_id;
+  if v_sup is null then raise exception 'Zgjidhni furnitorin.'; end if;
+  if p_day is null then raise exception 'Shkruani datën e furnizimit.'; end if;
+  if p_amount is null or p_amount <= 0 then raise exception 'Shuma duhet të jetë më e madhe se zero.'; end if;
+  if p_id is null then
+    insert into supplies (supplier_id, day, amount, note, created_by)
+    values (p_supplier_id, p_day, round(p_amount, 2), nullif(trim(coalesce(p_note, '')), ''), u.id) returning id into v_id;
+    perform _sis_log(u, 'supply_add', format('Furnizim i ri: %s – %s EUR (%s)', v_sup, round(p_amount, 2), to_char(p_day, 'DD.MM.YYYY')),
+                     jsonb_build_object('id', v_id));
+  else
+    select to_jsonb(x) into v_old from supplies x where id = p_id;
+    if v_old is null then raise exception 'Furnizimi nuk u gjet.'; end if;
+    update supplies set supplier_id = p_supplier_id, day = p_day, amount = round(p_amount, 2),
+           note = nullif(trim(coalesce(p_note, '')), '') where id = p_id returning id into v_id;
+    perform _sis_log(u, 'supply_edit', format('Ndryshim furnizimi: %s – %s EUR (%s)', v_sup, round(p_amount, 2), to_char(p_day, 'DD.MM.YYYY')),
+                     jsonb_build_object('old', v_old));
+  end if;
+  return v_id;
+end $$;
+
+-- ---------------------------------------------------------------------
 -- SIGURIA: mbyll tabelat dhe lejo vetëm funksionet sis_*
 -- ---------------------------------------------------------------------
 alter table stores         enable row level security;
@@ -1586,6 +1724,9 @@ alter table sis_meta       enable row level security;
 alter table saved_logins   enable row level security;
 alter table sis_settings   enable row level security;
 alter table sis_days       enable row level security;
+alter table store_names    enable row level security;
+alter table suppliers      enable row level security;
+alter table supplies       enable row level security;
 
 do $$
 declare f record; has_roles boolean := exists (select 1 from pg_roles where rolname = 'anon');

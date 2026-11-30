@@ -46,8 +46,8 @@ let toastSubs = []
 let toastId = 0
 export function notify(text, type = 'ok') {
   const t = { id: ++toastId, text, type }
-  toastSubs.forEach((fn) => fn((list) => [...list, t]))
-  setTimeout(() => toastSubs.forEach((fn) => fn((list) => list.filter((x) => x.id !== t.id))), 4500)
+  toastSubs.forEach((fn) => fn((list) => [...list, t].slice(-2))) // maksimumi 2 njoftime njëherësh
+  setTimeout(() => toastSubs.forEach((fn) => fn((list) => list.filter((x) => x.id !== t.id))), 3500)
 }
 export const notifyError = (e) => notify(e?.message || String(e), 'error')
 
