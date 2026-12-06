@@ -450,3 +450,9 @@ button.open-shift:hover { background: #d1fae5; }
 .person-row { display: flex; align-items: center; gap: 10px; width: 100%; border: none; border-bottom: 1px solid var(--line); background: transparent; padding: 14px 4px; cursor: pointer; font-size: 15px; color: var(--text); text-align: left; }
 .person-row:hover { background: #f8fafc; }
 .month-row { padding: 8px 0; border-bottom: 2px solid var(--line); }
+
+/* Telefon: butonat TRANSFERO / FSHI njëri poshtë tjetrit, teksti brenda butonit */
+@media (max-width: 800px) {
+  .calc-actions { flex-direction: column; }
+  .calc-actions .btn { min-width: 0; width: 100%; white-space: normal; font-size: 15px; padding: 13px 10px; }
+}
