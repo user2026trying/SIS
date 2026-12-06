@@ -82,7 +82,7 @@ export function DialogHost() {
   const [text, setText] = useState('')
   useEffect(() => {
     openDialog = (o) => {
-      setText('')
+      setText(o.value || '')
       setD(o)
     }
     return () => (openDialog = null)

@@ -117,11 +117,12 @@ export function invoicePdf(inv) {
 }
 
 // ---------- Raporti i ekonomisë: nga një ID deri te një ID tjetër ----------
-export function economyPdf(c) {
+export function economyPdf(c, title) {
   const doc = new jsPDF()
   const w = doc.internal.pageSize.getWidth()
   const a = c.agent
-  let y = header(doc, 'RAPORTI I EKONOMISË', a.store_name || a.full_name || a.username)
+  const store = a.store_name || a.full_name || a.username
+  let y = header(doc, title ? 'RAPORTI MUJOR' : 'RAPORTI I EKONOMISË', title ? `${title} · ${store}` : store)
 
   // Periudha sipas ID-ve
   doc.setFillColor(238, 242, 255)

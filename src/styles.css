@@ -437,3 +437,16 @@ button.open-shift:hover { background: #d1fae5; }
 .date-row .btn { padding: 8px 12px; }
 .date-list { margin-top: 8px; }
 .sup-row .small { margin-top: 3px; }
+
+/* v12: çmimet sipas dyqanit, Mujore, Borxhe të tjera */
+.monthly-badge { display: inline-block; margin-top: 4px; background: #fef3c7; color: #92400e; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 99px; }
+.calc-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.calc-actions .btn { flex: 1; min-width: 160px; padding: 12px 8px; }
+.btn.monthly-btn { background: #fef3c7; color: #92400e; border: 2px solid #fcd34d; }
+.month-body { padding: 4px 16px 8px; }
+.big-seg button { padding: 13px 8px; font-size: 15px; font-weight: 800; }
+.tab-debt { display: block; font-size: 13px; font-weight: 700; color: var(--red); margin-top: 3px; }
+.agent-tabs button.active .tab-debt { color: #fecaca; }
+.person-row { display: flex; align-items: center; gap: 10px; width: 100%; border: none; border-bottom: 1px solid var(--line); background: transparent; padding: 14px 4px; cursor: pointer; font-size: 15px; color: var(--text); text-align: left; }
+.person-row:hover { background: #f8fafc; }
+.month-row { padding: 8px 0; border-bottom: 2px solid var(--line); }

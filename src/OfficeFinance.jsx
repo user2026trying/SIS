@@ -2,7 +2,7 @@
 // E ndërtuar për telefon: kuti të mëdha, pa tabela të gjera.
 import { useEffect, useState } from 'react'
 import { rpc } from './supabase.js'
-import { money, dateTime, dateOnly, notify, notifyError, askPin, Modal, Field, Empty, useLoad } from './ui.jsx'
+import { money, dateTime, dateOnly, monthName, notify, notifyError, ask, askPin, Modal, Field, Empty, useLoad } from './ui.jsx'
 import { economyPdf, invoicePdf, savePdf } from './pdf.js'
 
 export function Economy({ base, agentId: chosen, setAgentId }) {
@@ -63,7 +63,7 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
             </button>
           )}
 
-          {ec.days.length > 0 && <Calc agentId={agentId} days={ec.days} sel={sel.filter((id) => ec.days.some((d) => d.id === id))} setSel={setSel} />}
+          {ec.days.length > 0 && <Calc agentId={agentId} days={ec.days} sel={sel.filter((id) => ec.days.some((d) => d.id === id))} setSel={setSel} onChanged={reload} />}
 
           {!ec.days.length ? (
             <div className="card"><Empty>Ende nuk ka asnjë ID. ID-ja e parë krijohet kur mbyllet turni i parë.</Empty></div>
@@ -79,6 +79,7 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
                   <div className="grow">
                     <span className="id-code">ID {d.code}</span>
                     <span className="id-date">{dateOnly(d.day)}</span>
+                    {d.monthly && <span className="monthly-badge">✓ Në Mujore: {d.monthly}</span>}
                   </div>
                   <b className="id-total">{money(paz, 'LEK')}</b>
                 </label>
@@ -140,7 +141,7 @@ export function Economy({ base, agentId: chosen, setAgentId }) {
 
 // ---------------- LLOGARIT ID E SELEKTUARA ----------------
 // ID-të zgjidhen me tik te kutitë. PDF nxirret vetëm kur shtypet butoni "NXIRR PDF".
-function Calc({ agentId, days, sel, setSel }) {
+function Calc({ agentId, days, sel, setSel, onChanged }) {
   const [res, setRes] = useState(null)
   const [busy, setBusy] = useState(false)
   const key = [...sel].sort((a, b) => a - b).join(',')
@@ -160,6 +161,40 @@ function Calc({ agentId, days, sel, setSel }) {
   }
   const pdf = () => savePdf(economyPdf(shown), `Ekonomia-${shown.agent.username}-${shown.dite}-ID.pdf`)
 
+  // ID-të e selektuara ruhen në MUJORE (si kopje e shifrave)
+  const picked = days.filter((d) => sel.includes(d.id)).sort((a, b) => a.seq - b.seq)
+  const notMoved = picked.filter((d) => !d.monthly)
+  const transfer = async () => {
+    const last = picked[picked.length - 1]
+    const title = await ask({
+      title: 'Transfero në Mujore',
+      message: `${picked.length} ID: ${picked[0].code} – ${last.code}\nShkruani emrin e muajit:`,
+      input: 'Emri i muajit', value: monthName(last.day.slice(0, 7)),
+      confirm: 'Transfero',
+    })
+    if (!title) return
+    try {
+      await rpc('sis_monthly_create', { p_agent_id: agentId, p_day_ids: sel, p_title: title })
+      notify(`U transferua në Mujore: ${title}`)
+      onChanged()
+    } catch (e) {
+      notifyError(e)
+    }
+  }
+  const removeSelected = async () => {
+    const warn = notMoved.length ? `\n\nKUJDES: ${notMoved.length} nga këto ID NUK janë transferuar në Mujore. Shifrat e tyre humbasin.` : '\n\nTë gjitha janë të ruajtura në Mujore.'
+    const pin = await askPin(`Fshi ${picked.length} ID të selektuara?`, `Fshihen turnet, faturat dhe pagesat e tyre nga Ekonomia.${warn}\nMund ta ktheni me "Zhbëj".`)
+    if (!pin) return
+    try {
+      const n = await rpc('sis_delete_days', { p_agent_id: agentId, p_day_ids: sel, p_pin: pin })
+      notify(`U fshinë ${n} ID.`)
+      setSel([])
+      onChanged()
+    } catch (e) {
+      notifyError(e)
+    }
+  }
+
   return (
     <div className="card calc">
       <div className="row between">
@@ -169,6 +204,12 @@ function Calc({ agentId, days, sel, setSel }) {
       <p className="muted small">Vendos tik ☑ te ID-të poshtë. Pagesat e tyre mblidhen bashkë.</p>
       <div className="sel-count">{sel.length ? `${sel.length} ID të selektuara` : 'Asnjë ID e selektuar'}</div>
       <button className="btn primary big full" disabled={busy || !sel.length} onClick={run}>{busy ? 'Duke llogaritur…' : 'LLOGARIT ID E SELEKTUARA'}</button>
+      {sel.length > 0 && (
+        <div className="calc-actions">
+          <button className="btn monthly-btn" onClick={transfer}>📅 TRANSFERO NË MUJORE</button>
+          <button className="btn danger-ghost" onClick={removeSelected}>🗑 FSHI ID E SELEKTUARA</button>
+        </div>
+      )}
 
       {shown && (
         <div className="calc-res">
@@ -313,5 +354,85 @@ function DayInvoices({ title, load, live, onClose, onChanged }) {
         </div>
       )}
     </Modal>
+  )
+}
+
+// ---------------- MUJORE ----------------
+// Raportet mujore të ruajtura nga Ekonomia. Shifrat mbeten edhe pasi fshihen ID-të.
+export function MonthlyReports({ base, agentId: chosen, setAgentId }) {
+  const agents = base.agents.filter((a) => !a.archived)
+  const agentId = chosen ?? agents[0]?.id ?? null
+  const { data: loaded, reload } = useLoad(
+    () => (agentId ? rpc('sis_monthly_list', { p_agent_id: agentId }).then((list) => ({ agentId, list })) : Promise.resolve(null)),
+    [agentId],
+  )
+  const list = loaded && loaded.agentId === agentId ? loaded.list : null
+
+  const del = async (m) => {
+    const pin = await askPin(`Fshi "${m.title}" nga Mujore?`, 'Raporti mujor fshihet. Mund ta ktheni me "Zhbëj".')
+    if (!pin) return
+    try {
+      await rpc('sis_delete', { p_type: 'monthly', p_id: m.id, p_pin: pin })
+      notify('U fshi nga Mujore.')
+      reload()
+    } catch (e) {
+      notifyError(e)
+    }
+  }
+  const sum = (k) => (list || []).reduce((t, m) => t + Number(m.data[k] || 0), 0)
+
+  if (!agents.length) return (<><h1>Mujore</h1><div className="card"><Empty>Shtoni fillimisht një agjent.</Empty></div></>)
+  return (
+    <>
+      <h1>Mujore</h1>
+      <div className="agent-tabs">
+        {agents.map((a) => (
+          <button key={a.id} className={agentId === a.id ? 'active' : ''} onClick={() => setAgentId(a.id)}>📍 {a.full_name || a.username}</button>
+        ))}
+      </div>
+      {!list ? <div className="spinner" /> : !list.length ? (
+        <div className="card"><Empty>Ende nuk ka muaj. Te Ekonomia selektoni ID-të me tik dhe shtypni "TRANSFERO NË MUJORE".</Empty></div>
+      ) : (
+        <>
+          {list.length > 1 && (
+            <div className="card">
+              <h2>Totali i {list.length} muajve</h2>
+              <div className="kv"><span>Totali para shpenzimeve</span><b>{money(sum('pazari'), 'LEK')}</b></div>
+              <div className="kv"><span>Totali i shpenzimeve</span><b className="red">−{money(sum('dalje'), 'LEK')}</b></div>
+              <div className="kv total"><span>Totali pas shpenzimeve</span><b>{money(sum('pas'), 'LEK')}</b></div>
+            </div>
+          )}
+          {list.map((m) => {
+            const c = m.data
+            return (
+              <div key={m.id} className="id-box">
+                <div className="id-head">
+                  <div className="grow">
+                    <span className="id-code">📅 {m.title}</span>
+                    <span className="id-date">{c.dite} ID: {c.from.code} ({dateOnly(c.from.day)}) – {c.to.code} ({dateOnly(c.to.day)})</span>
+                  </div>
+                  <b className="id-total">{money(c.pas, 'LEK')}</b>
+                </div>
+                <div className="month-body">
+                  <div className="kv"><span>Fatura</span><b>{c.fatura}</b></div>
+                  <div className="kv"><span>Produkte të shitura</span><b>{Number(c.artikuj)}</b></div>
+                  <div className="kv"><span>Mesatarja e pazarit ditor</span><b>{money(c.mes_ditore)}</b></div>
+                  <div className="kv"><span>Mesatarja e çmimit</span><b>{money(c.mes_cmimi)}</b></div>
+                  {c.shpenzime.map((x) => <div key={x.note} className="kv sub"><span>{x.note}</span><b className="red">−{money(x.total)}</b></div>)}
+                  {c.te_hyra.map((x) => <div key={x.note} className="kv sub"><span>{x.note}</span><b className="green">+{money(x.total)}</b></div>)}
+                  <div className="kv"><span>Totali para shpenzimeve</span><b>{money(c.pazari, 'LEK')}</b></div>
+                  <div className="kv"><span>Totali i shpenzimeve</span><b className="red">−{money(c.dalje, 'LEK')}</b></div>
+                  <div className="kv"><span><b>Totali pas shpenzimeve</b></span><b>{money(c.pas, 'LEK')}</b></div>
+                </div>
+                <div className="id-actions">
+                  <button className="btn success" onClick={() => savePdf(economyPdf(c, m.title), `Mujore-${c.agent.username}-${m.title.replace(/\s+/g, '-')}.pdf`)}>NXIRR PDF</button>
+                  <button className="btn danger-ghost" onClick={() => del(m)}>Fshi</button>
+                </div>
+              </div>
+            )
+          })}
+        </>
+      )}
+    </>
   )
 }
